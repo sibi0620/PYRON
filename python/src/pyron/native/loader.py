@@ -43,18 +43,10 @@ NativeLanHost = _native.NativeLanHost
 NativeLanClient = _native.NativeLanClient
 
 
-def aabb2d_intersects(
-    a: tuple[float, float, float, float],
-    b: tuple[float, float, float, float],
-) -> bool:
-    return bool(_native.aabb2d_intersects(a, b))
-
-
-def circle2d_intersects(
-    a: tuple[float, float, float],
-    b: tuple[float, float, float],
-) -> bool:
-    return bool(_native.circle2d_intersects(a, b))
+aabb2d_intersects = _native.aabb2d_intersects
+aabb2d_intersects_batch = _native.aabb2d_intersects_batch
+count_aabb2d_intersections = _native.count_aabb2d_intersections
+circle2d_intersects = _native.circle2d_intersects
 
 
 def native_version() -> str:
@@ -123,7 +115,7 @@ def run_vulkan_2d(
     height: int = 720,
     vert_spirv_path: str = "shaders/compiled/quad.vert.spv",
     frag_spirv_path: str = "shaders/compiled/quad.frag.spv",
-    request_validation: bool = True,
+    request_validation: bool = False,
     max_frames: int | None = None,
 ) -> dict[str, Any]:
     """Open a native `winit` + Vulkan 2D window and render batched GPU rectangles each frame."""
@@ -146,8 +138,9 @@ def transform_points_2d(
     offset: tuple[float, float] = (0.0, 0.0),
     scale: tuple[float, float] = (1.0, 1.0),
 ) -> list[tuple[float, float]]:
-    """Transform a batch of 2D points in native Rust with the GIL released."""
-    return list(_native.transform_points_2d(list(points), offset, scale))
+    """Transform a batch of 2D points in native Rust using a fast C-API list path."""
+    pts = points if isinstance(points, list) else list(points)
+    return _native.transform_points_2d(pts, offset, scale)  # type: ignore[no-any-return]
 
 
 def sum_f32_buffer(buffer: Any) -> float:

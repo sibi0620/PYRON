@@ -101,7 +101,13 @@ from pyron.native.loader import (
     sum_f32_buffer,
     transform_points_2d,
 )
-from pyron.physics import PhysicsWorld3D, aabb2d_intersects, circle2d_intersects
+from pyron.physics import (
+    PhysicsWorld3D,
+    aabb2d_intersects,
+    aabb2d_intersects_batch,
+    circle2d_intersects,
+    count_aabb2d_intersections,
+)
 from pyron.scene import Scene, SceneManager
 from pyron.ui import UI
 from pyron.window import Window
@@ -170,6 +176,7 @@ __all__ = [
     "Window",
     "__version__",
     "aabb2d_intersects",
+    "aabb2d_intersects_batch",
     "animation",
     "begin_2d_frame",
     "begin_3d",
@@ -178,6 +185,7 @@ __all__ = [
     "check_version_compatibility",
     "circle2d_intersects",
     "clear_background",
+    "count_aabb2d_intersections",
     "draw_circle",
     "draw_cube",
     "draw_grid",

@@ -1721,9 +1721,157 @@ impl PyNativeLanClient {
     }
 }
 
+#[inline]
+unsafe fn py_obj_to_f64_fast(obj: *mut pyo3::ffi::PyObject) -> Option<f64> {
+    if pyo3::ffi::PyFloat_CheckExact(obj) != 0 {
+        Some(pyo3::ffi::PyFloat_AS_DOUBLE(obj))
+    } else if pyo3::ffi::PyLong_CheckExact(obj) != 0 {
+        let v = pyo3::ffi::PyLong_AsDouble(obj);
+        if v == -1.0 && !pyo3::ffi::PyErr_Occurred().is_null() {
+            pyo3::ffi::PyErr_Clear();
+            None
+        } else {
+            Some(v)
+        }
+    } else {
+        None
+    }
+}
+
+#[inline]
+unsafe fn extract_rect4_fast(obj: *mut pyo3::ffi::PyObject) -> Option<(f32, f32, f32, f32)> {
+    if pyo3::ffi::PyTuple_CheckExact(obj) == 0 || pyo3::ffi::PyTuple_GET_SIZE(obj) != 4 {
+        return None;
+    }
+    let a = py_obj_to_f64_fast(pyo3::ffi::PyTuple_GET_ITEM(obj, 0))? as f32;
+    let b = py_obj_to_f64_fast(pyo3::ffi::PyTuple_GET_ITEM(obj, 1))? as f32;
+    let c = py_obj_to_f64_fast(pyo3::ffi::PyTuple_GET_ITEM(obj, 2))? as f32;
+    let d = py_obj_to_f64_fast(pyo3::ffi::PyTuple_GET_ITEM(obj, 3))? as f32;
+    Some((a, b, c, d))
+}
+
+#[inline]
+unsafe fn extract_rect8_fast(obj: *mut pyo3::ffi::PyObject) -> Option<pyron_vulkan::Rect2D> {
+    if pyo3::ffi::PyTuple_CheckExact(obj) == 0 || pyo3::ffi::PyTuple_GET_SIZE(obj) != 8 {
+        return None;
+    }
+    let x = py_obj_to_f64_fast(pyo3::ffi::PyTuple_GET_ITEM(obj, 0))? as f32;
+    let y = py_obj_to_f64_fast(pyo3::ffi::PyTuple_GET_ITEM(obj, 1))? as f32;
+    let w = py_obj_to_f64_fast(pyo3::ffi::PyTuple_GET_ITEM(obj, 2))? as f32;
+    let h = py_obj_to_f64_fast(pyo3::ffi::PyTuple_GET_ITEM(obj, 3))? as f32;
+    let r = py_obj_to_f64_fast(pyo3::ffi::PyTuple_GET_ITEM(obj, 4))? as f32;
+    let g = py_obj_to_f64_fast(pyo3::ffi::PyTuple_GET_ITEM(obj, 5))? as f32;
+    let b = py_obj_to_f64_fast(pyo3::ffi::PyTuple_GET_ITEM(obj, 6))? as f32;
+    let a = py_obj_to_f64_fast(pyo3::ffi::PyTuple_GET_ITEM(obj, 7))? as f32;
+    Some(pyron_vulkan::Rect2D {
+        x,
+        y,
+        w,
+        h,
+        color: [r, g, b, a],
+    })
+}
+
+#[inline]
+fn extract_rect4_any(obj: &Bound<'_, PyAny>) -> PyResult<(f32, f32, f32, f32)> {
+    // SAFETY: `obj.as_ptr()` is a valid borrowed Python object.
+    if let Some(r) = unsafe { extract_rect4_fast(obj.as_ptr()) } {
+        return Ok(r);
+    }
+    obj.extract::<(f32, f32, f32, f32)>()
+}
+
 #[pyfunction]
-fn aabb2d_intersects(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
-    pyron_physics::aabb2d_intersects(a, b)
+fn aabb2d_intersects(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let ra = extract_rect4_any(a)?;
+    let rb = extract_rect4_any(b)?;
+    Ok(pyron_physics::aabb2d_intersects(ra, rb))
+}
+
+#[pyfunction]
+fn aabb2d_intersects_batch(
+    py: Python<'_>,
+    rects_a: &Bound<'_, PyAny>,
+    rects_b: &Bound<'_, PyAny>,
+) -> PyResult<PyObject> {
+    let a_ptr = rects_a.as_ptr();
+    let b_ptr = rects_b.as_ptr();
+    // SAFETY: Both pointers are valid borrowed Python objects.
+    unsafe {
+        if pyo3::ffi::PyList_CheckExact(a_ptr) != 0 && pyo3::ffi::PyList_CheckExact(b_ptr) != 0 {
+            let len = pyo3::ffi::PyList_GET_SIZE(a_ptr).min(pyo3::ffi::PyList_GET_SIZE(b_ptr));
+            let out_ptr = pyo3::ffi::PyList_New(len);
+            if out_ptr.is_null() {
+                return Err(PyErr::fetch(py));
+            }
+            for i in 0..len {
+                let ia = pyo3::ffi::PyList_GET_ITEM(a_ptr, i);
+                let ib = pyo3::ffi::PyList_GET_ITEM(b_ptr, i);
+                let hit = match (extract_rect4_fast(ia), extract_rect4_fast(ib)) {
+                    (Some(ra), Some(rb)) => pyron_physics::aabb2d_intersects(ra, rb),
+                    _ => {
+                        let ra = Borrowed::from_ptr(py, ia).extract::<(f32, f32, f32, f32)>()?;
+                        let rb = Borrowed::from_ptr(py, ib).extract::<(f32, f32, f32, f32)>()?;
+                        pyron_physics::aabb2d_intersects(ra, rb)
+                    }
+                };
+                let bobj = if hit {
+                    pyo3::ffi::Py_True()
+                } else {
+                    pyo3::ffi::Py_False()
+                };
+                pyo3::ffi::Py_INCREF(bobj);
+                pyo3::ffi::PyList_SET_ITEM(out_ptr, i, bobj);
+            }
+            return Ok(PyObject::from_owned_ptr(py, out_ptr));
+        }
+    }
+    let va: Vec<(f32, f32, f32, f32)> = rects_a.extract()?;
+    let vb: Vec<(f32, f32, f32, f32)> = rects_b.extract()?;
+    let hits: Vec<bool> = va
+        .iter()
+        .zip(vb.iter())
+        .map(|(&ra, &rb)| pyron_physics::aabb2d_intersects(ra, rb))
+        .collect();
+    Ok(hits.into_pyobject(py)?.into_any().unbind())
+}
+
+#[pyfunction]
+fn count_aabb2d_intersections(
+    py: Python<'_>,
+    rects_a: &Bound<'_, PyAny>,
+    rects_b: &Bound<'_, PyAny>,
+) -> PyResult<usize> {
+    let a_ptr = rects_a.as_ptr();
+    let b_ptr = rects_b.as_ptr();
+    // SAFETY: Both pointers are valid borrowed Python objects.
+    unsafe {
+        if pyo3::ffi::PyList_CheckExact(a_ptr) != 0 && pyo3::ffi::PyList_CheckExact(b_ptr) != 0 {
+            let len = pyo3::ffi::PyList_GET_SIZE(a_ptr).min(pyo3::ffi::PyList_GET_SIZE(b_ptr));
+            let mut count: usize = 0;
+            for i in 0..len {
+                let ia = pyo3::ffi::PyList_GET_ITEM(a_ptr, i);
+                let ib = pyo3::ffi::PyList_GET_ITEM(b_ptr, i);
+                let hit = match (extract_rect4_fast(ia), extract_rect4_fast(ib)) {
+                    (Some(ra), Some(rb)) => pyron_physics::aabb2d_intersects(ra, rb),
+                    _ => {
+                        let ra = Borrowed::from_ptr(py, ia).extract::<(f32, f32, f32, f32)>()?;
+                        let rb = Borrowed::from_ptr(py, ib).extract::<(f32, f32, f32, f32)>()?;
+                        pyron_physics::aabb2d_intersects(ra, rb)
+                    }
+                };
+                count += usize::from(hit);
+            }
+            return Ok(count);
+        }
+    }
+    let va: Vec<(f32, f32, f32, f32)> = rects_a.extract()?;
+    let vb: Vec<(f32, f32, f32, f32)> = rects_b.extract()?;
+    Ok(va
+        .iter()
+        .zip(vb.iter())
+        .filter(|(&ra, &rb)| pyron_physics::aabb2d_intersects(ra, rb))
+        .count())
 }
 
 #[pyfunction]
@@ -1891,7 +2039,7 @@ type Frame2DTuple = ((f32, f32, f32, f32), Vec<RectTuple>, Option<String>, bool)
     height = 720,
     vert_spirv_path = "shaders/compiled/quad.vert.spv",
     frag_spirv_path = "shaders/compiled/quad.frag.spv",
-    request_validation = true,
+    request_validation = false,
     max_frames = None
 ))]
 #[allow(clippy::too_many_arguments)]
@@ -1916,6 +2064,8 @@ fn run_vulkan_2d<'py>(
             "failed to read fragment shader '{frag_spirv_path}': {e}"
         ))
     })?;
+    let enable_validation =
+        request_validation || std::env::var("PYRON_VULKAN_VALIDATION").as_deref() == Ok("1");
 
     let summary = pyron_vulkan::run_vulkan_2d_app(
         title,
@@ -1923,31 +2073,128 @@ fn run_vulkan_2d<'py>(
         height,
         &vert,
         &frag,
-        request_validation,
+        enable_validation,
         max_frames,
         |dt, w, h, keys| {
             let key_list: Vec<&str> = keys.iter().copied().collect();
-            let res: Frame2DTuple = on_frame
+            let obj = on_frame
                 .call1(py, (dt, w, h, key_list))
-                .and_then(|obj| obj.extract(py))
                 .map_err(|e| pyron_core::PyronError::Internal(format!("on_frame error: {e}")))?;
-            let (clear, rect_tuples, new_title, should_quit) = res;
-            let rects = rect_tuples
-                .into_iter()
-                .map(|(x, y, rw, rh, r, g, b, a)| pyron_vulkan::Rect2D {
-                    x,
-                    y,
-                    w: rw,
-                    h: rh,
-                    color: [r, g, b, a],
-                })
-                .collect();
-            Ok(pyron_vulkan::Frame2DOutput {
-                clear_color: [clear.0, clear.1, clear.2, clear.3],
-                rects,
-                title: new_title,
-                should_quit,
-            })
+            let bound = obj.bind(py);
+            let tuple_ptr = bound.as_ptr();
+            // SAFETY: Fast-path unpacking for exact 4-tuple return `(clear, rects, title, quit)`.
+            let out = unsafe {
+                if pyo3::ffi::PyTuple_CheckExact(tuple_ptr) != 0
+                    && pyo3::ffi::PyTuple_GET_SIZE(tuple_ptr) == 4
+                {
+                    let clear_ptr = pyo3::ffi::PyTuple_GET_ITEM(tuple_ptr, 0);
+                    let rects_ptr = pyo3::ffi::PyTuple_GET_ITEM(tuple_ptr, 1);
+                    let title_ptr = pyo3::ffi::PyTuple_GET_ITEM(tuple_ptr, 2);
+                    let quit_ptr = pyo3::ffi::PyTuple_GET_ITEM(tuple_ptr, 3);
+
+                    let clear = match extract_rect4_fast(clear_ptr) {
+                        Some((r, g, b, a)) => [r, g, b, a],
+                        None => {
+                            let c: (f32, f32, f32, f32) =
+                                Borrowed::from_ptr(py, clear_ptr).extract().map_err(|e| {
+                                    pyron_core::PyronError::Internal(format!(
+                                        "on_frame clear error: {e}"
+                                    ))
+                                })?;
+                            [c.0, c.1, c.2, c.3]
+                        }
+                    };
+
+                    let rects = if pyo3::ffi::PyList_CheckExact(rects_ptr) != 0 {
+                        let len = pyo3::ffi::PyList_GET_SIZE(rects_ptr);
+                        let mut v = Vec::with_capacity(len as usize);
+                        for i in 0..len {
+                            let item = pyo3::ffi::PyList_GET_ITEM(rects_ptr, i);
+                            if let Some(r) = extract_rect8_fast(item) {
+                                v.push(r);
+                            } else {
+                                let (x, y, rw, rh, r, g, b, a): RectTuple =
+                                    Borrowed::from_ptr(py, item).extract().map_err(|e| {
+                                        pyron_core::PyronError::Internal(format!(
+                                            "on_frame rect error: {e}"
+                                        ))
+                                    })?;
+                                v.push(pyron_vulkan::Rect2D {
+                                    x,
+                                    y,
+                                    w: rw,
+                                    h: rh,
+                                    color: [r, g, b, a],
+                                });
+                            }
+                        }
+                        v
+                    } else {
+                        let rect_tuples: Vec<RectTuple> =
+                            Borrowed::from_ptr(py, rects_ptr).extract().map_err(|e| {
+                                pyron_core::PyronError::Internal(format!(
+                                    "on_frame rects error: {e}"
+                                ))
+                            })?;
+                        rect_tuples
+                            .into_iter()
+                            .map(|(x, y, rw, rh, r, g, b, a)| pyron_vulkan::Rect2D {
+                                x,
+                                y,
+                                w: rw,
+                                h: rh,
+                                color: [r, g, b, a],
+                            })
+                            .collect()
+                    };
+
+                    let new_title: Option<String> = if title_ptr == pyo3::ffi::Py_None() {
+                        None
+                    } else {
+                        Borrowed::from_ptr(py, title_ptr).extract().map_err(|e| {
+                            pyron_core::PyronError::Internal(format!("on_frame title error: {e}"))
+                        })?
+                    };
+                    let should_quit = if quit_ptr == pyo3::ffi::Py_False() {
+                        false
+                    } else if quit_ptr == pyo3::ffi::Py_True() {
+                        true
+                    } else {
+                        Borrowed::from_ptr(py, quit_ptr).extract().map_err(|e| {
+                            pyron_core::PyronError::Internal(format!("on_frame quit error: {e}"))
+                        })?
+                    };
+
+                    pyron_vulkan::Frame2DOutput {
+                        clear_color: clear,
+                        rects,
+                        title: new_title,
+                        should_quit,
+                    }
+                } else {
+                    let res: Frame2DTuple = bound.extract().map_err(|e| {
+                        pyron_core::PyronError::Internal(format!("on_frame error: {e}"))
+                    })?;
+                    let (clear, rect_tuples, new_title, should_quit) = res;
+                    let rects = rect_tuples
+                        .into_iter()
+                        .map(|(x, y, rw, rh, r, g, b, a)| pyron_vulkan::Rect2D {
+                            x,
+                            y,
+                            w: rw,
+                            h: rh,
+                            color: [r, g, b, a],
+                        })
+                        .collect();
+                    pyron_vulkan::Frame2DOutput {
+                        clear_color: [clear.0, clear.1, clear.2, clear.3],
+                        rects,
+                        title: new_title,
+                        should_quit,
+                    }
+                }
+            };
+            Ok(out)
         },
     )
     .map_err(map_err)?;
@@ -1956,18 +2203,75 @@ fn run_vulkan_2d<'py>(
     dict.set_item("frames_presented", summary.frames_presented)?;
     dict.set_item("device_name", summary.device_name)?;
     dict.set_item("validation_enabled", summary.validation_enabled)?;
+    dict.set_item("render_duration_ms", summary.render_duration_ms)?;
+    dict.set_item("fps", summary.fps)?;
     Ok(dict)
 }
 
-/// Transforms a batch of 2D `(x, y)` points in native Rust with the GIL released.
+/// Transforms a batch of 2D `(x, y)` points in native Rust using a fast C-API list path.
 #[pyfunction]
 fn transform_points_2d(
     py: Python<'_>,
-    points: Vec<(f32, f32)>,
-    offset: (f32, f32),
-    scale: (f32, f32),
-) -> Vec<(f32, f32)> {
-    py.allow_threads(|| batch::transform_points_2d(&points, offset, scale))
+    points: &Bound<'_, PyAny>,
+    offset: (f64, f64),
+    scale: (f64, f64),
+) -> PyResult<PyObject> {
+    let list_ptr = points.as_ptr();
+    let (ox, oy) = offset;
+    let (sx, sy) = scale;
+    // SAFETY: Valid borrowed Python list; allocates a new owned list of 2-tuples of floats.
+    unsafe {
+        if pyo3::ffi::PyList_CheckExact(list_ptr) != 0 {
+            let len = pyo3::ffi::PyList_GET_SIZE(list_ptr);
+            let out_ptr = pyo3::ffi::PyList_New(len);
+            if out_ptr.is_null() {
+                return Err(PyErr::fetch(py));
+            }
+            for i in 0..len {
+                let item = pyo3::ffi::PyList_GET_ITEM(list_ptr, i);
+                let (x, y) = if pyo3::ffi::PyTuple_CheckExact(item) != 0
+                    && pyo3::ffi::PyTuple_GET_SIZE(item) == 2
+                {
+                    match (
+                        py_obj_to_f64_fast(pyo3::ffi::PyTuple_GET_ITEM(item, 0)),
+                        py_obj_to_f64_fast(pyo3::ffi::PyTuple_GET_ITEM(item, 1)),
+                    ) {
+                        (Some(x), Some(y)) => (x, y),
+                        _ => Borrowed::from_ptr(py, item).extract::<(f64, f64)>()?,
+                    }
+                } else {
+                    Borrowed::from_ptr(py, item).extract::<(f64, f64)>()?
+                };
+                let tup = pyo3::ffi::PyTuple_New(2);
+                if tup.is_null() {
+                    pyo3::ffi::Py_DECREF(out_ptr);
+                    return Err(PyErr::fetch(py));
+                }
+                let fx = pyo3::ffi::PyFloat_FromDouble(x * sx + ox);
+                let fy = pyo3::ffi::PyFloat_FromDouble(y * sy + oy);
+                if fx.is_null() || fy.is_null() {
+                    if !fx.is_null() {
+                        pyo3::ffi::Py_DECREF(fx);
+                    }
+                    if !fy.is_null() {
+                        pyo3::ffi::Py_DECREF(fy);
+                    }
+                    pyo3::ffi::Py_DECREF(tup);
+                    pyo3::ffi::Py_DECREF(out_ptr);
+                    return Err(PyErr::fetch(py));
+                }
+                pyo3::ffi::PyTuple_SET_ITEM(tup, 0, fx);
+                pyo3::ffi::PyTuple_SET_ITEM(tup, 1, fy);
+                pyo3::ffi::PyList_SET_ITEM(out_ptr, i, tup);
+            }
+            return Ok(PyObject::from_owned_ptr(py, out_ptr));
+        }
+    }
+    let pts: Vec<(f32, f32)> = points.extract()?;
+    let res = py.allow_threads(|| {
+        batch::transform_points_2d(&pts, (ox as f32, oy as f32), (sx as f32, sy as f32))
+    });
+    Ok(res.into_pyobject(py)?.into_any().unbind())
 }
 
 /// Sums any Python buffer-protocol object containing `f32` values, releasing the GIL during math.
@@ -2036,6 +2340,8 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyNativeLanClient>()?;
 
     m.add_function(wrap_pyfunction!(aabb2d_intersects, m)?)?;
+    m.add_function(wrap_pyfunction!(aabb2d_intersects_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(count_aabb2d_intersections, m)?)?;
     m.add_function(wrap_pyfunction!(circle2d_intersects, m)?)?;
 
     m.add_function(wrap_pyfunction!(native_version, m)?)?;

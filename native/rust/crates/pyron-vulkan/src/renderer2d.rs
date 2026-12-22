@@ -53,11 +53,13 @@ pub struct Frame2DOutput {
 }
 
 /// Summary returned when the native 2D Vulkan window exits.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct App2DSummary {
     pub frames_presented: u64,
     pub device_name: String,
     pub validation_enabled: bool,
+    pub render_duration_ms: f64,
+    pub fps: f64,
 }
 
 struct QuadPipeline {
@@ -675,6 +677,7 @@ where
     callback: F,
     keys_down: HashSet<&'static str>,
     last_frame: Instant,
+    render_start: Option<Instant>,
     window: Option<Window>,
     renderer: Option<Renderer2D>,
     result: Option<PyronResult<App2DSummary>>,
@@ -746,6 +749,9 @@ where
             }
             WindowEvent::RedrawRequested => {
                 let now = Instant::now();
+                if self.render_start.is_none() {
+                    self.render_start = Some(now);
+                }
                 let dt = now
                     .duration_since(self.last_frame)
                     .as_secs_f32()
@@ -798,10 +804,21 @@ where
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         if let Some(renderer) = &mut self.renderer {
+            let render_duration_ms = self
+                .render_start
+                .map(|t| t.elapsed().as_secs_f64() * 1000.0)
+                .unwrap_or(0.0);
+            let fps = if render_duration_ms > 0.0 {
+                (renderer.frames_presented as f64) / (render_duration_ms / 1000.0)
+            } else {
+                0.0
+            };
             let summary = App2DSummary {
                 frames_presented: renderer.frames_presented,
                 device_name: renderer.device.info().device_name.clone(),
                 validation_enabled: renderer.device.info().validation_enabled,
+                render_duration_ms,
+                fps,
             };
             renderer.cleanup();
             if self.result.is_none() {
@@ -843,6 +860,7 @@ where
         callback,
         keys_down: HashSet::new(),
         last_frame: Instant::now(),
+        render_start: None,
         window: None,
         renderer: None,
         result: None,

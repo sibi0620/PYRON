@@ -5,7 +5,9 @@ from __future__ import annotations
 from pyron.native.loader import (
     NativePhysicsWorld3D,
     aabb2d_intersects,
+    aabb2d_intersects_batch,
     circle2d_intersects,
+    count_aabb2d_intersections,
 )
 
 
@@ -58,4 +60,10 @@ class PhysicsWorld3D:
         return None if hit is None else (int(hit[0]), float(hit[1]))
 
 
-__all__ = ["PhysicsWorld3D", "aabb2d_intersects", "circle2d_intersects"]
+__all__ = [
+    "PhysicsWorld3D",
+    "aabb2d_intersects",
+    "aabb2d_intersects_batch",
+    "circle2d_intersects",
+    "count_aabb2d_intersections",
+]

@@ -167,12 +167,16 @@ fn choose_surface_format(formats: &[vk::SurfaceFormatKHR]) -> PyronResult<vk::Su
 }
 
 fn choose_present_mode(modes: &[vk::PresentModeKHR], prefer_mailbox: bool) -> vk::PresentModeKHR {
-    if prefer_mailbox && modes.contains(&vk::PresentModeKHR::MAILBOX) {
-        vk::PresentModeKHR::MAILBOX
-    } else {
-        // FIFO is guaranteed by the Vulkan specification.
-        vk::PresentModeKHR::FIFO
+    if prefer_mailbox {
+        if modes.contains(&vk::PresentModeKHR::MAILBOX) {
+            return vk::PresentModeKHR::MAILBOX;
+        }
+        if modes.contains(&vk::PresentModeKHR::IMMEDIATE) {
+            return vk::PresentModeKHR::IMMEDIATE;
+        }
     }
+    // FIFO is guaranteed by the Vulkan specification.
+    vk::PresentModeKHR::FIFO
 }
 
 fn choose_extent(caps: &vk::SurfaceCapabilitiesKHR, width: u32, height: u32) -> vk::Extent2D {

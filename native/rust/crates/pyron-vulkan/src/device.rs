@@ -2,10 +2,11 @@
 
 use std::ffi::CStr;
 
-use ash::{vk, Device};
+use ash::{khr::swapchain, vk, Device};
 use pyron_core::{PyronError, PyronResult};
 
 use crate::instance::VulkanInstance;
+use crate::surface::VulkanSurface;
 
 /// Detected capabilities and metadata for a Vulkan physical device.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,17 +24,35 @@ pub struct VulkanDeviceInfo {
     pub validation_enabled: bool,
 }
 
-/// Owns a logical `VkDevice`, primary graphics queue, and detected capabilities.
+/// Owns a logical `VkDevice`, graphics & present queues, and detected capabilities.
 pub struct VulkanDevice {
     device: Device,
+    physical_device: vk::PhysicalDevice,
     graphics_queue: vk::Queue,
+    present_queue: vk::Queue,
+    present_queue_family: u32,
     memory_properties: vk::PhysicalDeviceMemoryProperties,
     info: VulkanDeviceInfo,
 }
 
 impl VulkanDevice {
-    /// Selects the best available Vulkan physical device and creates a logical device.
+    /// Selects the best available Vulkan physical device for headless compute/buffer tasks.
     pub fn pick_best(instance: &VulkanInstance) -> PyronResult<Self> {
+        Self::pick_internal(instance, None)
+    }
+
+    /// Selects the best GPU compatible with `surface` and enables `VK_KHR_swapchain`.
+    pub fn pick_best_for_surface(
+        instance: &VulkanInstance,
+        surface: &VulkanSurface,
+    ) -> PyronResult<Self> {
+        Self::pick_internal(instance, Some(surface))
+    }
+
+    fn pick_internal(
+        instance: &VulkanInstance,
+        surface: Option<&VulkanSurface>,
+    ) -> PyronResult<Self> {
         let vk_inst = instance.handle();
         // SAFETY: Valid `VkInstance` handle.
         let physical_devices = unsafe { vk_inst.enumerate_physical_devices() }
@@ -43,45 +62,64 @@ impl VulkanDevice {
             return Err(PyronError::NotFound("no Vulkan-capable GPU found".into()));
         }
 
-        let mut best: Option<(u32, vk::PhysicalDevice, VulkanDeviceInfo)> = None;
+        let mut best: Option<(u32, vk::PhysicalDevice, u32, VulkanDeviceInfo)> = None;
 
         for pd in physical_devices {
-            let (score, info) = evaluate_device(instance, pd);
-            if let Some(info) = info {
+            let (score, present_family, info) = evaluate_device(instance, pd, surface);
+            if let (Some(present_family), Some(info)) = (present_family, info) {
                 let is_better = match &best {
                     None => true,
-                    Some((best_score, _, _)) => score > *best_score,
+                    Some((best_score, _, _, _)) => score > *best_score,
                 };
                 if is_better {
-                    best = Some((score, pd, info));
+                    best = Some((score, pd, present_family, info));
                 }
             }
         }
 
-        let (_, physical_device, info) = best.ok_or_else(|| {
-            PyronError::NotFound("no Vulkan GPU with a graphics queue family found".into())
+        let (_, physical_device, present_queue_family, info) = best.ok_or_else(|| {
+            PyronError::NotFound("no suitable Vulkan GPU with required queue support found".into())
         })?;
 
         let priorities = [1.0_f32];
-        let queue_infos = [vk::DeviceQueueCreateInfo::default()
+        let mut queue_infos = vec![vk::DeviceQueueCreateInfo::default()
             .queue_family_index(info.graphics_queue_family)
             .queue_priorities(&priorities)];
+        if present_queue_family != info.graphics_queue_family {
+            queue_infos.push(
+                vk::DeviceQueueCreateInfo::default()
+                    .queue_family_index(present_queue_family)
+                    .queue_priorities(&priorities),
+            );
+        }
 
-        let create_info = vk::DeviceCreateInfo::default().queue_create_infos(&queue_infos);
+        let swapchain_ext = swapchain::NAME;
+        let enabled_extensions = if surface.is_some() {
+            vec![swapchain_ext.as_ptr()]
+        } else {
+            Vec::new()
+        };
 
-        // SAFETY: `physical_device` and `queue_infos` are valid for logical device creation.
+        let create_info = vk::DeviceCreateInfo::default()
+            .queue_create_infos(&queue_infos)
+            .enabled_extension_names(&enabled_extensions);
+
+        // SAFETY: `physical_device`, `queue_infos`, and extensions are valid for device creation.
         let device = unsafe { vk_inst.create_device(physical_device, &create_info, None) }
             .map_err(|e| PyronError::Internal(format!("failed to create VkDevice: {e}")))?;
 
-        // SAFETY: Queue index 0 exists in the requested graphics queue family.
+        // SAFETY: Queue index 0 exists in each requested queue family.
         let graphics_queue = unsafe { device.get_device_queue(info.graphics_queue_family, 0) };
-        // SAFETY: Query physical device memory properties for buffer/image allocation.
+        let present_queue = unsafe { device.get_device_queue(present_queue_family, 0) };
         let memory_properties =
             unsafe { vk_inst.get_physical_device_memory_properties(physical_device) };
 
         Ok(Self {
             device,
+            physical_device,
             graphics_queue,
+            present_queue,
+            present_queue_family,
             memory_properties,
             info,
         })
@@ -91,8 +129,20 @@ impl VulkanDevice {
         &self.device
     }
 
+    pub fn physical_device(&self) -> vk::PhysicalDevice {
+        self.physical_device
+    }
+
     pub fn graphics_queue(&self) -> vk::Queue {
         self.graphics_queue
+    }
+
+    pub fn present_queue(&self) -> vk::Queue {
+        self.present_queue
+    }
+
+    pub fn present_queue_family(&self) -> u32 {
+        self.present_queue_family
     }
 
     pub fn memory_properties(&self) -> &vk::PhysicalDeviceMemoryProperties {
@@ -129,12 +179,22 @@ impl Drop for VulkanDevice {
     }
 }
 
+fn supports_extension(instance: &VulkanInstance, pd: vk::PhysicalDevice, target: &CStr) -> bool {
+    let Ok(props) = (unsafe { instance.handle().enumerate_device_extension_properties(pd) }) else {
+        return false;
+    };
+    props.iter().any(|ext| {
+        let name = unsafe { CStr::from_ptr(ext.extension_name.as_ptr()) };
+        name == target
+    })
+}
+
 fn evaluate_device(
     instance: &VulkanInstance,
     pd: vk::PhysicalDevice,
-) -> (u32, Option<VulkanDeviceInfo>) {
+    surface: Option<&VulkanSurface>,
+) -> (u32, Option<u32>, Option<VulkanDeviceInfo>) {
     let vk_inst = instance.handle();
-    // SAFETY: Standard Khronos physical device queries.
     let props = unsafe { vk_inst.get_physical_device_properties(pd) };
     let queue_families = unsafe { vk_inst.get_physical_device_queue_family_properties(pd) };
 
@@ -143,7 +203,25 @@ fn evaluate_device(
         .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
         .map(|i| i as u32);
     let Some(graphics_queue_family) = graphics_idx else {
-        return (0, None);
+        return (0, None, None);
+    };
+
+    let present_queue_family = if let Some(surf) = surface {
+        if !supports_extension(instance, pd, swapchain::NAME) {
+            return (0, None, None);
+        }
+        if surf.supports_present(pd, graphics_queue_family) {
+            graphics_queue_family
+        } else {
+            let Some(p_idx) =
+                (0..queue_families.len() as u32).find(|&idx| surf.supports_present(pd, idx))
+            else {
+                return (0, None, None);
+            };
+            p_idx
+        }
+    } else {
+        graphics_queue_family
     };
 
     let compute_queue_family = queue_families
@@ -161,9 +239,7 @@ fn evaluate_device(
         .push_next(&mut features12)
         .push_next(&mut features13);
 
-    let is_vk12_plus = props.api_version >= vk::API_VERSION_1_2;
-    if is_vk12_plus {
-        // SAFETY: Valid pNext chain of Vulkan 1.2 & 1.3 feature structs.
+    if props.api_version >= vk::API_VERSION_1_2 {
         unsafe { vk_inst.get_physical_device_features2(pd, &mut features2) };
     }
 
@@ -184,7 +260,6 @@ fn evaluate_device(
     }
     .to_string();
 
-    // SAFETY: `device_name` is a null-terminated C string from the Vulkan driver.
     let device_name = unsafe { CStr::from_ptr(props.device_name.as_ptr()) }
         .to_string_lossy()
         .into_owned();
@@ -209,5 +284,5 @@ fn evaluate_device(
         validation_enabled: instance.validation_enabled(),
     };
 
-    (type_score, Some(info))
+    (type_score, Some(present_queue_family), Some(info))
 }

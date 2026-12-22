@@ -23,8 +23,11 @@ rust-version = "1.78"
 
 [workspace.dependencies]
 ash = "0.38"
+ash-window = "0.13"
 glam = "0.29"
 pyo3 = { version = "0.24" }
+raw-window-handle = "0.6"
+winit = "0.30"
 pyron-core = { path = "native/rust/crates/pyron-core" }
 pyron-window = { path = "native/rust/crates/pyron-window" }
 pyron-input = { path = "native/rust/crates/pyron-input" }

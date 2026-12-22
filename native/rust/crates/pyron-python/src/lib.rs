@@ -1529,6 +1529,59 @@ fn probe_vulkan_buffers(
     Ok(dict)
 }
 
+/// Opens a real OS window (`winit`) and renders a live Vulkan triangle via `ash`.
+#[pyfunction]
+#[pyo3(signature = (
+    title = "PYRON Vulkan Demo",
+    width = 1280,
+    height = 720,
+    vert_spirv_path = "shaders/compiled/triangle.vert.spv",
+    frag_spirv_path = "shaders/compiled/triangle.frag.spv",
+    request_validation = true,
+    max_frames = None
+))]
+#[allow(clippy::too_many_arguments)]
+fn run_vulkan_triangle<'py>(
+    py: Python<'py>,
+    title: &str,
+    width: u32,
+    height: u32,
+    vert_spirv_path: &str,
+    frag_spirv_path: &str,
+    request_validation: bool,
+    max_frames: Option<u64>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let vert = std::fs::read(vert_spirv_path).map_err(|e| {
+        InvalidArgumentError::new_err(format!(
+            "failed to read vertex shader '{vert_spirv_path}': {e}"
+        ))
+    })?;
+    let frag = std::fs::read(frag_spirv_path).map_err(|e| {
+        InvalidArgumentError::new_err(format!(
+            "failed to read fragment shader '{frag_spirv_path}': {e}"
+        ))
+    })?;
+
+    // winit event loops must run on the main thread.
+    let summary = pyron_vulkan::run_triangle_window(
+        title,
+        width,
+        height,
+        &vert,
+        &frag,
+        request_validation,
+        max_frames,
+    )
+    .map_err(map_err)?;
+
+    let dict = PyDict::new(py);
+    dict.set_item("frames_presented", summary.frames_presented)?;
+    dict.set_item("swapchain_recreations", summary.swapchain_recreations)?;
+    dict.set_item("device_name", summary.device_name)?;
+    dict.set_item("validation_enabled", summary.validation_enabled)?;
+    Ok(dict)
+}
+
 /// Transforms a batch of 2D `(x, y)` points in native Rust with the GIL released.
 #[pyfunction]
 fn transform_points_2d(
@@ -1611,6 +1664,7 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(get_backend_info, m)?)?;
     m.add_function(wrap_pyfunction!(probe_vulkan, m)?)?;
     m.add_function(wrap_pyfunction!(probe_vulkan_buffers, m)?)?;
+    m.add_function(wrap_pyfunction!(run_vulkan_triangle, m)?)?;
     m.add_function(wrap_pyfunction!(transform_points_2d, m)?)?;
     m.add_function(wrap_pyfunction!(sum_f32_buffer, m)?)?;
     m.add_function(wrap_pyfunction!(shutdown, m)?)?;

@@ -88,6 +88,30 @@ def probe_vulkan_buffers(
     return dict(_native.probe_vulkan_buffers(list(payload), request_validation))
 
 
+def run_vulkan_triangle(
+    *,
+    title: str = "PYRON Vulkan Demo",
+    width: int = 1280,
+    height: int = 720,
+    vert_spirv_path: str = "shaders/compiled/triangle.vert.spv",
+    frag_spirv_path: str = "shaders/compiled/triangle.frag.spv",
+    request_validation: bool = True,
+    max_frames: int | None = None,
+) -> dict[str, Any]:
+    """Open a real OS window (`winit`) and continuously present a Vulkan triangle."""
+    return dict(
+        _native.run_vulkan_triangle(
+            title=title,
+            width=width,
+            height=height,
+            vert_spirv_path=vert_spirv_path,
+            frag_spirv_path=frag_spirv_path,
+            request_validation=request_validation,
+            max_frames=max_frames,
+        )
+    )
+
+
 def transform_points_2d(
     points: Sequence[tuple[float, float]],
     offset: tuple[float, float] = (0.0, 0.0),

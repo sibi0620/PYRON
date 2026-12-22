@@ -4,13 +4,21 @@ pub mod buffer;
 pub mod device;
 pub mod instance;
 pub mod memory;
+pub mod pipeline;
+pub mod presentation;
 pub mod shader;
+pub mod surface;
+pub mod swapchain;
 
 pub use buffer::{BufferUsage, DeferredDeletionQueue, GpuBuffer};
 pub use device::{VulkanDevice, VulkanDeviceInfo};
 pub use instance::{VulkanInstance, VALIDATION_LAYER_NAME};
 pub use memory::{find_memory_type, MemoryTracker};
+pub use pipeline::TrianglePipeline;
+pub use presentation::{run_triangle_window, PresentationSummary};
 pub use shader::{validate_spirv_bytes, SPIRV_MAGIC};
+pub use surface::VulkanSurface;
+pub use swapchain::VulkanSwapchain;
 
 use pyron_core::PyronResult;
 

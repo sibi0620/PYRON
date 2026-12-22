@@ -1,4 +1,4 @@
-//! Vulkan instance creation and validation-layer detection.
+//! Vulkan instance creation with surface extension and validation-layer support.
 
 use std::ffi::{CStr, CString};
 
@@ -18,6 +18,15 @@ pub struct VulkanInstance {
 impl VulkanInstance {
     /// Loads the system Vulkan library and creates a Vulkan 1.3 instance.
     pub fn new(app_name: &str, request_validation: bool) -> PyronResult<Self> {
+        Self::with_extensions(app_name, request_validation, &[])
+    }
+
+    /// Creates a Vulkan 1.3 instance with explicit required instance extensions (e.g. surface).
+    pub fn with_extensions(
+        app_name: &str,
+        request_validation: bool,
+        required_extensions: &[*const std::os::raw::c_char],
+    ) -> PyronResult<Self> {
         // SAFETY: Loading the system Vulkan loader (`vulkan-1.dll` / `libvulkan.so`) is safe
         // when the library follows the standard Khronos ABI.
         let entry = unsafe { Entry::load() }
@@ -53,9 +62,10 @@ impl VulkanInstance {
 
         let create_info = vk::InstanceCreateInfo::default()
             .application_info(&app_info)
-            .enabled_layer_names(&enabled_layers);
+            .enabled_layer_names(&enabled_layers)
+            .enabled_extension_names(required_extensions);
 
-        // SAFETY: `app_info`, C strings, and `enabled_layers` remain valid for this call.
+        // SAFETY: `app_info`, C strings, layers, and extensions remain valid for this call.
         let instance = unsafe { entry.create_instance(&create_info, None) }
             .map_err(|e| PyronError::Internal(format!("failed to create VkInstance: {e}")))?;
 
@@ -86,7 +96,7 @@ impl VulkanInstance {
 
 impl Drop for VulkanInstance {
     fn drop(&mut self) {
-        // SAFETY: All child devices must be dropped before `VulkanInstance`.
+        // SAFETY: All child surfaces/devices must be dropped before `VulkanInstance`.
         unsafe {
             self.instance.destroy_instance(None);
         }

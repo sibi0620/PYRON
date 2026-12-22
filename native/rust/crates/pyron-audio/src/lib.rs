@@ -189,4 +189,11 @@ mod tests {
         mixer.stop(ch).unwrap();
         assert_eq!(mixer.active_channel_count(), 0);
     }
+
+    #[test]
+    fn cpal_host_device_enumeration_does_not_panic() {
+        use cpal::traits::{DeviceTrait, HostTrait};
+        let host = cpal::default_host();
+        let _default_out = host.default_output_device().and_then(|d| d.name().ok());
+    }
 }

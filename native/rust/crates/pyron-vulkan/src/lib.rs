@@ -25,7 +25,10 @@ pub use renderer2d::{run_vulkan_2d_app, App2DSummary, Frame2DOutput, Interactive
 pub use renderer3d::{
     run_vulkan_3d_app, run_vulkan_mesh_app, App3DSummary, Frame3DOutput, Instance3D, Vertex3D,
 };
-pub use shader::{validate_spirv_bytes, SPIRV_MAGIC};
+pub use shader::{
+    validate_spirv_bytes, MESH_FRAG_SPV, MESH_VERT_SPV, QUAD_FRAG_SPV, QUAD_VERT_SPV, SPIRV_MAGIC,
+    TEXT_FRAG_SPV, TEXT_VERT_SPV, TRIANGLE_FRAG_SPV, TRIANGLE_VERT_SPV,
+};
 pub use surface::VulkanSurface;
 pub use swapchain::VulkanSwapchain;
 pub use text_pipeline::{GlyphInstance, TextPipeline};

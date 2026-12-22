@@ -5,6 +5,40 @@ use pyron_core::{PyronError, PyronResult};
 /// Standard Khronos SPIR-V magic number (`0x07230203`).
 pub const SPIRV_MAGIC: u32 = 0x0723_0203;
 
+/// Embedded built-in SPIR-V shaders so installed wheels work from any directory.
+pub const TRIANGLE_VERT_SPV: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../../shaders/compiled/triangle.vert.spv"
+));
+pub const TRIANGLE_FRAG_SPV: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../../shaders/compiled/triangle.frag.spv"
+));
+pub const QUAD_VERT_SPV: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../../shaders/compiled/quad.vert.spv"
+));
+pub const QUAD_FRAG_SPV: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../../shaders/compiled/quad.frag.spv"
+));
+pub const TEXT_VERT_SPV: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../../shaders/compiled/text.vert.spv"
+));
+pub const TEXT_FRAG_SPV: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../../shaders/compiled/text.frag.spv"
+));
+pub const MESH_VERT_SPV: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../../shaders/compiled/mesh.vert.spv"
+));
+pub const MESH_FRAG_SPV: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../../shaders/compiled/mesh.frag.spv"
+));
+
 /// Validates SPIR-V binary bytes and converts them to aligned `u32` words.
 pub fn validate_spirv_bytes(bytes: &[u8]) -> PyronResult<Vec<u32>> {
     if bytes.is_empty() || bytes.len() % 4 != 0 {

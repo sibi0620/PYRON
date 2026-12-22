@@ -1971,14 +1971,27 @@ fn probe_vulkan_buffers(
     Ok(dict)
 }
 
+fn load_shader_bytes(
+    path: Option<&str>,
+    embedded: &'static [u8],
+    label: &str,
+) -> PyResult<Vec<u8>> {
+    match path {
+        Some(p) => std::fs::read(p).map_err(|e| {
+            InvalidArgumentError::new_err(format!("failed to read {label} '{p}': {e}"))
+        }),
+        None => Ok(embedded.to_vec()),
+    }
+}
+
 /// Opens a real OS window (`winit`) and renders a live Vulkan triangle via `ash`.
 #[pyfunction]
 #[pyo3(signature = (
     title = "PYRON Vulkan Demo",
     width = 1280,
     height = 720,
-    vert_spirv_path = "shaders/compiled/triangle.vert.spv",
-    frag_spirv_path = "shaders/compiled/triangle.frag.spv",
+    vert_spirv_path = None,
+    frag_spirv_path = None,
     request_validation = true,
     max_frames = None
 ))]
@@ -1988,21 +2001,21 @@ fn run_vulkan_triangle<'py>(
     title: &str,
     width: u32,
     height: u32,
-    vert_spirv_path: &str,
-    frag_spirv_path: &str,
+    vert_spirv_path: Option<&str>,
+    frag_spirv_path: Option<&str>,
     request_validation: bool,
     max_frames: Option<u64>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let vert = std::fs::read(vert_spirv_path).map_err(|e| {
-        InvalidArgumentError::new_err(format!(
-            "failed to read vertex shader '{vert_spirv_path}': {e}"
-        ))
-    })?;
-    let frag = std::fs::read(frag_spirv_path).map_err(|e| {
-        InvalidArgumentError::new_err(format!(
-            "failed to read fragment shader '{frag_spirv_path}': {e}"
-        ))
-    })?;
+    let vert = load_shader_bytes(
+        vert_spirv_path,
+        pyron_vulkan::TRIANGLE_VERT_SPV,
+        "vertex shader",
+    )?;
+    let frag = load_shader_bytes(
+        frag_spirv_path,
+        pyron_vulkan::TRIANGLE_FRAG_SPV,
+        "fragment shader",
+    )?;
 
     // winit event loops must run on the main thread.
     let summary = pyron_vulkan::run_triangle_window(
@@ -2037,8 +2050,8 @@ type Frame2DTuple = ((f32, f32, f32, f32), Vec<RectTuple>, Option<String>, bool)
     title = "PYRON",
     width = 1280,
     height = 720,
-    vert_spirv_path = "shaders/compiled/quad.vert.spv",
-    frag_spirv_path = "shaders/compiled/quad.frag.spv",
+    vert_spirv_path = None,
+    frag_spirv_path = None,
     request_validation = false,
     max_frames = None
 ))]
@@ -2049,21 +2062,21 @@ fn run_vulkan_2d<'py>(
     title: &str,
     width: u32,
     height: u32,
-    vert_spirv_path: &str,
-    frag_spirv_path: &str,
+    vert_spirv_path: Option<&str>,
+    frag_spirv_path: Option<&str>,
     request_validation: bool,
     max_frames: Option<u64>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let vert = std::fs::read(vert_spirv_path).map_err(|e| {
-        InvalidArgumentError::new_err(format!(
-            "failed to read vertex shader '{vert_spirv_path}': {e}"
-        ))
-    })?;
-    let frag = std::fs::read(frag_spirv_path).map_err(|e| {
-        InvalidArgumentError::new_err(format!(
-            "failed to read fragment shader '{frag_spirv_path}': {e}"
-        ))
-    })?;
+    let vert = load_shader_bytes(
+        vert_spirv_path,
+        pyron_vulkan::QUAD_VERT_SPV,
+        "vertex shader",
+    )?;
+    let frag = load_shader_bytes(
+        frag_spirv_path,
+        pyron_vulkan::QUAD_FRAG_SPV,
+        "fragment shader",
+    )?;
     let log_on = std::env::var("PYRON_LOG_LEVEL")
         .ok()
         .and_then(|s| s.parse::<i32>().ok())
@@ -2076,12 +2089,12 @@ fn run_vulkan_2d<'py>(
         );
         println!(
             "INFO: SHADER: Loaded '{}' ({} bytes)",
-            vert_spirv_path,
+            vert_spirv_path.unwrap_or("embedded:quad.vert.spv"),
             vert.len()
         );
         println!(
             "INFO: SHADER: Loaded '{}' ({} bytes)",
-            frag_spirv_path,
+            frag_spirv_path.unwrap_or("embedded:quad.frag.spv"),
             frag.len()
         );
     }
@@ -2279,8 +2292,8 @@ unsafe fn extract_instance3d_fast(
     title = "PYRON 3D",
     width = 1280,
     height = 720,
-    vert_spirv_path = "shaders/compiled/mesh.vert.spv",
-    frag_spirv_path = "shaders/compiled/mesh.frag.spv",
+    vert_spirv_path = None,
+    frag_spirv_path = None,
     request_validation = false,
     max_frames = None
 ))]
@@ -2291,21 +2304,21 @@ fn run_vulkan_3d<'py>(
     title: &str,
     width: u32,
     height: u32,
-    vert_spirv_path: &str,
-    frag_spirv_path: &str,
+    vert_spirv_path: Option<&str>,
+    frag_spirv_path: Option<&str>,
     request_validation: bool,
     max_frames: Option<u64>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let vert = std::fs::read(vert_spirv_path).map_err(|e| {
-        InvalidArgumentError::new_err(format!(
-            "failed to read 3D vertex shader '{vert_spirv_path}': {e}"
-        ))
-    })?;
-    let frag = std::fs::read(frag_spirv_path).map_err(|e| {
-        InvalidArgumentError::new_err(format!(
-            "failed to read 3D fragment shader '{frag_spirv_path}': {e}"
-        ))
-    })?;
+    let vert = load_shader_bytes(
+        vert_spirv_path,
+        pyron_vulkan::MESH_VERT_SPV,
+        "3D vertex shader",
+    )?;
+    let frag = load_shader_bytes(
+        frag_spirv_path,
+        pyron_vulkan::MESH_FRAG_SPV,
+        "3D fragment shader",
+    )?;
     let log_on = std::env::var("PYRON_LOG_LEVEL")
         .ok()
         .and_then(|s| s.parse::<i32>().ok())
@@ -2318,12 +2331,12 @@ fn run_vulkan_3d<'py>(
         );
         println!(
             "INFO: SHADER: Loaded '{}' ({} bytes)",
-            vert_spirv_path,
+            vert_spirv_path.unwrap_or("embedded:mesh.vert.spv"),
             vert.len()
         );
         println!(
             "INFO: SHADER: Loaded '{}' ({} bytes)",
-            frag_spirv_path,
+            frag_spirv_path.unwrap_or("embedded:mesh.frag.spv"),
             frag.len()
         );
     }
@@ -2536,10 +2549,8 @@ thread_local! {
 #[pyo3(signature = (path, size_px = 28.0))]
 fn load_font(path: &str, size_px: f32) -> PyResult<()> {
     let font = pyron_font::PyronFont::from_file(path, size_px).map_err(map_err)?;
-    let text_vert = std::fs::read("shaders/compiled/text.vert.spv")
-        .map_err(|e| InvalidArgumentError::new_err(format!("failed to read text.vert.spv: {e}")))?;
-    let text_frag = std::fs::read("shaders/compiled/text.frag.spv")
-        .map_err(|e| InvalidArgumentError::new_err(format!("failed to read text.frag.spv: {e}")))?;
+    let text_vert = pyron_vulkan::TEXT_VERT_SPV.to_vec();
+    let text_frag = pyron_vulkan::TEXT_FRAG_SPV.to_vec();
     let log_on = std::env::var("PYRON_LOG_LEVEL")
         .ok()
         .and_then(|s| s.parse::<i32>().ok())
@@ -2622,10 +2633,8 @@ fn init_window(
     target_fps: u32,
     request_validation: bool,
 ) -> PyResult<()> {
-    let vert = std::fs::read("shaders/compiled/quad.vert.spv")
-        .map_err(|e| InvalidArgumentError::new_err(format!("failed to read quad.vert.spv: {e}")))?;
-    let frag = std::fs::read("shaders/compiled/quad.frag.spv")
-        .map_err(|e| InvalidArgumentError::new_err(format!("failed to read quad.frag.spv: {e}")))?;
+    let vert = pyron_vulkan::QUAD_VERT_SPV.to_vec();
+    let frag = pyron_vulkan::QUAD_FRAG_SPV.to_vec();
     let log_on = std::env::var("PYRON_LOG_LEVEL")
         .ok()
         .and_then(|s| s.parse::<i32>().ok())
@@ -2870,8 +2879,8 @@ fn key_pressed(key: &str) -> bool {
     title = None,
     width = 1280,
     height = 720,
-    vert_spirv_path = "shaders/compiled/mesh.vert.spv",
-    frag_spirv_path = "shaders/compiled/mesh.frag.spv",
+    vert_spirv_path = None,
+    frag_spirv_path = None,
     request_validation = false,
     max_frames = None,
     color = (0.85, 0.87, 0.92, 1.0)
@@ -2883,8 +2892,8 @@ fn run_vulkan_model<'py>(
     title: Option<&str>,
     width: u32,
     height: u32,
-    vert_spirv_path: &str,
-    frag_spirv_path: &str,
+    vert_spirv_path: Option<&str>,
+    frag_spirv_path: Option<&str>,
     request_validation: bool,
     max_frames: Option<u64>,
     color: (f32, f32, f32, f32),
@@ -2934,16 +2943,16 @@ fn run_vulkan_model<'py>(
         .map(|m| m.base_color)
         .unwrap_or([color.0, color.1, color.2, color.3]);
 
-    let vert = std::fs::read(vert_spirv_path).map_err(|e| {
-        InvalidArgumentError::new_err(format!(
-            "failed to read 3D vertex shader '{vert_spirv_path}': {e}"
-        ))
-    })?;
-    let frag = std::fs::read(frag_spirv_path).map_err(|e| {
-        InvalidArgumentError::new_err(format!(
-            "failed to read 3D fragment shader '{frag_spirv_path}': {e}"
-        ))
-    })?;
+    let vert = load_shader_bytes(
+        vert_spirv_path,
+        pyron_vulkan::MESH_VERT_SPV,
+        "3D vertex shader",
+    )?;
+    let frag = load_shader_bytes(
+        frag_spirv_path,
+        pyron_vulkan::MESH_FRAG_SPV,
+        "3D fragment shader",
+    )?;
     let win_title = title
         .map(str::to_string)
         .unwrap_or_else(|| format!("PYRON Model Viewer — {path}"));

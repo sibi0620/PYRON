@@ -8,6 +8,7 @@ members = [
     "native/rust/crates/pyron-renderer",
     "native/rust/crates/pyron-2d",
     "native/rust/crates/pyron-3d",
+    "native/rust/crates/pyron-ui",
     "native/rust/crates/pyron-ecs",
     "native/rust/crates/pyron-physics",
     "native/rust/crates/pyron-audio",
@@ -35,6 +36,7 @@ pyron-vulkan = { path = "native/rust/crates/pyron-vulkan" }
 pyron-renderer = { path = "native/rust/crates/pyron-renderer" }
 pyron-2d = { path = "native/rust/crates/pyron-2d" }
 pyron-3d = { path = "native/rust/crates/pyron-3d" }
+pyron-ui = { path = "native/rust/crates/pyron-ui" }
 pyron-ecs = { path = "native/rust/crates/pyron-ecs" }
 pyron-physics = { path = "native/rust/crates/pyron-physics" }
 pyron-audio = { path = "native/rust/crates/pyron-audio" }

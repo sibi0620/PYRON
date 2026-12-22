@@ -38,6 +38,7 @@ NativePhysicsWorld3D = _native.NativePhysicsWorld3D
 NativeAudioMixer = _native.NativeAudioMixer
 NativeSpriteAnimation = _native.NativeSpriteAnimation
 NativeKeyframeTrack = _native.NativeKeyframeTrack
+NativeUiContext = _native.NativeUiContext
 
 
 def aabb2d_intersects(

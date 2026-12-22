@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **Milestone C — Complete UI System:**
+  - `pyron-ui`: Added `style.rs` (`UiTheme` dark/light), `layout.rs` (`UiRect`, `LayoutDirection`, `LayoutContainer`), and `UiContext` (immediate-mode `begin`/`end`, `push_panel`/`pop_panel`, `label`, `button`, `checkbox`, `slider`, `want_capture_mouse`, draw command list).
+  - `pyron-python` & Python API: Exposed `NativeUiContext` and `pyron.UI`, added `tests/python/test_ui.py`, `examples/ui/ui_demo.py`, and `docs/ui/overview.md`.
 - **Milestone B — Renderer Foundation Expansion:**
   - `pyron-renderer`: Added `frame.rs` (`FrameScheduler`), `resources.rs` (`TextureFormat`, `BufferDescriptor`, `TextureDescriptor`, `ShaderDescriptor`, `RenderTargetDescriptor`, `RenderResourceManager` with generational handle lifetime tracking), and `pipeline_cache.rs` (`PipelineKey`, `PipelineCache`).
 - **Milestone A — Windowed Vulkan Presentation:**

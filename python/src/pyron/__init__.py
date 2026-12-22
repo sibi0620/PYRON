@@ -101,6 +101,7 @@ from pyron.native.loader import (
 )
 from pyron.physics import PhysicsWorld3D, aabb2d_intersects, circle2d_intersects
 from pyron.scene import Scene, SceneManager
+from pyron.ui import UI
 from pyron.window import Window
 
 __version__ = "0.1.0"
@@ -161,6 +162,7 @@ __all__ = [
     "Scene",
     "SceneManager",
     "SpriteAnimation",
+    "UI",
     "Window",
     "__version__",
     "aabb2d_intersects",

@@ -29,8 +29,9 @@ This roadmap tracks PYRON's incremental implementation strictly against real, ve
 | **16** | Documentation & Example Projects (`README.md`, `docs/index.md`, examples) | **Complete** |
 | **17** | Packaging & Release (`dist/pyron-0.1.0-cp313-cp313-win_amd64.whl`) | **Complete** |
 | **A** | Windowed Vulkan Presentation (`winit` + `ash` live triangle) | **Complete** (committed `d0199f8`) |
-| **B** | Renderer Foundation Expansion (`FrameScheduler`, `RenderResourceManager`, `PipelineCache`) | **Complete** (committed) |
-| **C** | Complete UI System (`pyron-ui` + `pyron.ui`) | Next |
+| **B** | Renderer Foundation Expansion (`FrameScheduler`, `RenderResourceManager`, `PipelineCache`) | **Complete** (committed `21356af`) |
+| **C** | Complete UI System (`pyron-ui` + `pyron.UI`) | **Complete** (committed) |
+| **D** | Font & Text Rendering Engine (`pyron-font`) | Next |
 
 ---
 

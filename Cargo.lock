@@ -1111,6 +1111,7 @@ dependencies = [
  "pyron-ecs",
  "pyron-input",
  "pyron-physics",
+ "pyron-ui",
  "pyron-vulkan",
  "pyron-window",
 ]
@@ -1120,6 +1121,13 @@ name = "pyron-renderer"
 version = "0.1.0"
 dependencies = [
  "pyron-core",
+]
+
+[[package]]
+name = "pyron-ui"
+version = "0.1.0"
+dependencies = [
+ "pyron-2d",
 ]
 
 [[package]]

@@ -22,4 +22,5 @@ pyron-ecs.workspace = true
 pyron-physics.workspace = true
 pyron-audio.workspace = true
 pyron-animation.workspace = true
+pyron-ui.workspace = true
 pyo3.workspace = true

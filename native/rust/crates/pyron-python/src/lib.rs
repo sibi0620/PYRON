@@ -22,6 +22,7 @@ use pyron_core::handle::{HandleArena, ResourceHandle as CoreHandle};
 use pyron_ecs::{Entity as CoreEntity, Transform, World};
 use pyron_input::InputState;
 use pyron_physics::{BodyType, PhysicsWorld3D};
+use pyron_ui::{UiContext, UiInput, UiTheme};
 use pyron_window::{WindowConfig, WindowState};
 
 // Structured Python exception hierarchy mapped from `pyron_core::PyronError`.
@@ -1427,6 +1428,124 @@ impl PyNativeKeyframeTrack {
     }
 }
 
+/// Thread-safe immediate-mode UI context backed by `pyron-ui`.
+#[pyclass(name = "NativeUiContext")]
+struct PyNativeUiContext {
+    inner: Mutex<UiContext>,
+}
+
+#[pymethods]
+impl PyNativeUiContext {
+    #[new]
+    #[pyo3(signature = (theme = "dark"))]
+    fn new(theme: &str) -> Self {
+        let t = if theme == "light" {
+            UiTheme::light()
+        } else {
+            UiTheme::dark()
+        };
+        Self {
+            inner: Mutex::new(UiContext::new(t)),
+        }
+    }
+
+    fn set_theme(&self, theme: &str) -> PyResult<()> {
+        let t = match theme {
+            "dark" => UiTheme::dark(),
+            "light" => UiTheme::light(),
+            _ => {
+                return Err(InvalidArgumentError::new_err(format!(
+                    "unknown theme '{theme}', expected 'dark' or 'light'"
+                )));
+            }
+        };
+        self.lock()?.set_theme(t);
+        Ok(())
+    }
+
+    #[getter]
+    fn theme_name(&self) -> PyResult<String> {
+        Ok(self.lock()?.theme_name().to_string())
+    }
+
+    #[pyo3(signature = (mouse_x = 0.0, mouse_y = 0.0, mouse_down = false, mouse_pressed = false, scroll_y = 0.0))]
+    fn begin(
+        &self,
+        mouse_x: f32,
+        mouse_y: f32,
+        mouse_down: bool,
+        mouse_pressed: bool,
+        scroll_y: f32,
+    ) -> PyResult<()> {
+        self.lock()?.begin(UiInput {
+            mouse_x,
+            mouse_y,
+            mouse_down,
+            mouse_pressed,
+            scroll_y,
+        });
+        Ok(())
+    }
+
+    fn end(&self) -> PyResult<usize> {
+        Ok(self.lock()?.end())
+    }
+
+    #[getter]
+    fn want_capture_mouse(&self) -> PyResult<bool> {
+        Ok(self.lock()?.want_capture_mouse())
+    }
+
+    #[pyo3(signature = (x = 0.0, y = 0.0, width = 400.0, height = 300.0, horizontal = false))]
+    fn push_panel(
+        &self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        horizontal: bool,
+    ) -> PyResult<()> {
+        self.lock()?.push_panel(x, y, width, height, horizontal);
+        Ok(())
+    }
+
+    fn pop_panel(&self) -> PyResult<()> {
+        self.lock()?.pop_panel();
+        Ok(())
+    }
+
+    fn label(&self, text: &str) -> PyResult<()> {
+        self.lock()?.label(text);
+        Ok(())
+    }
+
+    #[pyo3(signature = (label, width = 160.0, height = 32.0))]
+    fn button(&self, label: &str, width: f32, height: f32) -> PyResult<bool> {
+        Ok(self.lock()?.button(label, width, height))
+    }
+
+    fn checkbox(&self, label: &str, checked: bool) -> PyResult<bool> {
+        Ok(self.lock()?.checkbox(label, checked))
+    }
+
+    #[pyo3(signature = (label, value, min = 0.0, max = 1.0, width = 200.0))]
+    fn slider(&self, label: &str, value: f32, min: f32, max: f32, width: f32) -> PyResult<f32> {
+        Ok(self.lock()?.slider(label, value, min, max, width))
+    }
+
+    fn command_count(&self) -> PyResult<usize> {
+        Ok(self.lock()?.commands().len())
+    }
+}
+
+impl PyNativeUiContext {
+    fn lock(&self) -> PyResult<std::sync::MutexGuard<'_, UiContext>> {
+        self.inner
+            .lock()
+            .map_err(|_| PyronError::new_err("UI context lock poisoned"))
+    }
+}
+
 #[pyfunction]
 fn aabb2d_intersects(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
     pyron_physics::aabb2d_intersects(a, b)
@@ -1654,6 +1773,7 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyNativeAudioMixer>()?;
     m.add_class::<PyNativeSpriteAnimation>()?;
     m.add_class::<PyNativeKeyframeTrack>()?;
+    m.add_class::<PyNativeUiContext>()?;
 
     m.add_function(wrap_pyfunction!(aabb2d_intersects, m)?)?;
     m.add_function(wrap_pyfunction!(circle2d_intersects, m)?)?;

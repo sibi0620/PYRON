@@ -1088,6 +1088,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pyron-font"
+version = "0.1.0"
+dependencies = [
+ "ab_glyph",
+ "pyron-core",
+]
+
+[[package]]
 name = "pyron-input"
 version = "0.1.0"
 

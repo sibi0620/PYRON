@@ -1,0 +1,11 @@
+[package]
+name = "pyron-font"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "TTF/OTF font loading, Unicode text measurement, glyph rasterization, and atlas packing."
+
+[dependencies]
+ab_glyph.workspace = true
+pyron-core.workspace = true

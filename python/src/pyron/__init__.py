@@ -128,6 +128,7 @@ from pyron.native.loader import (
     key_pressed,
     load_image_info,
     load_model_info,
+    measure_text,
     native_abi_version,
     native_version,
     probe_vulkan,
@@ -143,6 +144,7 @@ from pyron.native.loader import (
     transform_points_2d,
     transform_points_2d_buffer,
     window_should_close,
+    write_text,
 )
 from pyron.physics import (
     PhysicsWorld3D,
@@ -284,6 +286,7 @@ __all__ = [
     "is_mouse_button_pressed",
     "is_mouse_button_released",
     "is_shutdown",
+    "measure_text",
     "multiplayer",
     "native_abi_version",
     "native_version",
@@ -305,4 +308,5 @@ __all__ = [
     "transform_points_2d",
     "transform_points_2d_buffer",
     "window_should_close",
+    "write_text",
 ]

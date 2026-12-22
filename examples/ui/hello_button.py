@@ -1,4 +1,4 @@
-"""Simple native PYRON window (`winit` + Vulkan) with a "HELLO" button.
+"""Simple beginner-friendly PYRON window with a HELLO button — no bitmap font boilerplate!
 
 Run:
     uv run --no-sync python examples/ui/hello_button.py
@@ -8,146 +8,46 @@ Controls:
     Escape        : Close the window
 """
 
-from __future__ import annotations
-
 import argparse
 
 import pyron
 
-# Minimal 5x7 bitmap font for the "HELLO" label on the button.
-FONT_5X7: dict[str, list[str]] = {
-    "H": [
-        "#...#",
-        "#...#",
-        "#...#",
-        "#####",
-        "#...#",
-        "#...#",
-        "#...#",
-    ],
-    "E": [
-        "#####",
-        "#....",
-        "#....",
-        "####.",
-        "#....",
-        "#....",
-        "#####",
-    ],
-    "L": [
-        "#....",
-        "#....",
-        "#....",
-        "#....",
-        "#....",
-        "#....",
-        "#####",
-    ],
-    "O": [
-        ".###.",
-        "#...#",
-        "#...#",
-        "#...#",
-        "#...#",
-        "#...#",
-        ".###.",
-    ],
-}
+parser = argparse.ArgumentParser(description="PYRON Hello Button")
+parser.add_argument("--frames", type=int, default=None)
+args = parser.parse_args()
 
-Rect = tuple[float, float, float, float, float, float, float, float]
+pyron.init_window(640, 360, "PYRON — Hello Button")
+pyron.set_target_fps(60)
 
+clicks = 0
+frame = 0
 
-def _rect(x: float, y: float, w: float, h: float, c: tuple[float, float, float, float]) -> Rect:
-    return (x, y, w, h, c[0], c[1], c[2], c[3])
+while not pyron.window_should_close():
+    if pyron.key_down("escape"):
+        break
+    if args.frames is not None and frame >= args.frames:
+        break
 
+    pressed = pyron.key_down("space") or pyron.key_down("enter")
+    if pyron.key_pressed("space") or pyron.key_pressed("enter"):
+        clicks += 1
+        pyron.log_info(f"Hello from PYRON! (click #{clicks})")
 
-def _draw_text_5x7(
-    text: str,
-    cx: float,
-    cy: float,
-    scale: float,
-    color: tuple[float, float, float, float],
-) -> list[Rect]:
-    char_w = 5 * scale
-    gap = 2 * scale
-    total_w = len(text) * char_w + max(0, len(text) - 1) * gap
-    total_h = 7 * scale
-    start_x = cx - total_w / 2.0
-    start_y = cy - total_h / 2.0
+    w, h = pyron.get_screen_width(), pyron.get_screen_height()
+    bw, bh = 280, 88
+    bx, by = (w - bw) / 2, (h - bh) / 2 + (3 if pressed else 0)
+    text_w = pyron.measure_text("HELLO", 6)
 
-    rects: list[Rect] = []
-    for idx, ch in enumerate(text):
-        glyph = FONT_5X7.get(ch)
-        if not glyph:
-            continue
-        gx = start_x + idx * (char_w + gap)
-        for row, line in enumerate(glyph):
-            for col, px in enumerate(line):
-                if px == "#":
-                    rects.append(_rect(gx + col * scale, start_y + row * scale, scale, scale, color))
-    return rects
+    pyron.begin_frame()
+    pyron.clear_screen((18, 20, 31))
+    pyron.fill_rect(bx - 4, by - 4, bw + 8, bh + 8, (90, 140, 242))
+    pyron.fill_rect(bx, by, bw, bh, (46, 184, 107) if pressed else (41, 97, 217))
+    pyron.write_text("HELLO", bx + (bw - text_w) / 2, by + (bh - 42) / 2, 6, pyron.WHITE)
+    if clicks > 0:
+        label = f"CLICKS: {clicks}"
+        lw = pyron.measure_text(label, 3)
+        pyron.write_text(label, (w - lw) / 2, by + bh + 24, 3, pyron.YELLOW)
+    pyron.end_frame()
+    frame += 1
 
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="PYRON Hello Button example")
-    parser.add_argument("--frames", type=int, default=None)
-    args = parser.parse_args()
-
-    bg = (0.07, 0.08, 0.12, 1.0)
-    border_col = (0.35, 0.55, 0.95, 1.0)
-    btn_idle = (0.16, 0.38, 0.85, 1.0)
-    btn_pressed = (0.18, 0.72, 0.42, 1.0)
-    text_col = (1.0, 1.0, 1.0, 1.0)
-
-    clicks = 0
-    was_down = False
-    flash = 0.0
-
-    def on_frame(
-        dt: float,
-        w: int,
-        h: int,
-        keys: list[str],
-    ) -> tuple[tuple[float, float, float, float], list[Rect], str | None, bool]:
-        nonlocal clicks, was_down, flash
-
-        if "escape" in keys:
-            return (bg, [], None, True)
-
-        is_down = "space" in keys or "enter" in keys
-        new_title: str | None = None
-        if is_down and not was_down:
-            clicks += 1
-            flash = 0.25
-            pyron.log_info(f"Hello from PYRON! (click #{clicks})")
-            new_title = f"PYRON Hello Button — clicked {clicks}x"
-        was_down = is_down
-        flash = max(0.0, flash - dt)
-
-        bw, bh = 280.0, 88.0
-        bx, by = (w - bw) / 2.0, (h - bh) / 2.0
-        if flash > 0.0 or is_down:
-            by += 3.0
-            fill = btn_pressed
-        else:
-            fill = btn_idle
-
-        rects = [
-            _rect(bx - 4.0, by - 4.0, bw + 8.0, bh + 8.0, border_col),
-            _rect(bx, by, bw, bh, fill),
-        ]
-        rects.extend(_draw_text_5x7("HELLO", bx + bw / 2.0, by + bh / 2.0, 6.0, text_col))
-        return (bg, rects, new_title, False)
-
-    summary = pyron.run_vulkan_2d(
-        on_frame,
-        title="PYRON Hello Button — Press Space or Enter",
-        width=640,
-        height=360,
-        max_frames=args.frames,
-    )
-    pyron.log_info("Closed:", summary)
-
-
-if __name__ == "__main__":
-    main()
+pyron.close_window()

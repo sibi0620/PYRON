@@ -2661,6 +2661,22 @@ fn fill_rect(x: f32, y: f32, w: f32, h: f32, color: &Bound<'_, PyAny>) -> PyResu
 }
 
 #[pyfunction]
+fn write_text(text: &str, x: f32, y: f32, size: f32, color: &Bound<'_, PyAny>) -> PyResult<()> {
+    let c = extract_color_rgba(color)?;
+    EASY_WINDOW.with(|cell| {
+        if let Some(win) = cell.borrow_mut().as_mut() {
+            win.write_text(text, x, y, size, c);
+        }
+    });
+    Ok(())
+}
+
+#[pyfunction]
+fn measure_text(text: &str, size: f32) -> f32 {
+    pyron_vulkan::builtin_font::measure_text_5x7(text, size.max(1.0))
+}
+
+#[pyfunction]
 fn end_frame() -> PyResult<()> {
     EASY_WINDOW.with(|cell| {
         if let Some(win) = cell.borrow_mut().as_mut() {
@@ -3077,6 +3093,8 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(begin_frame, m)?)?;
     m.add_function(wrap_pyfunction!(clear_screen, m)?)?;
     m.add_function(wrap_pyfunction!(fill_rect, m)?)?;
+    m.add_function(wrap_pyfunction!(write_text, m)?)?;
+    m.add_function(wrap_pyfunction!(measure_text, m)?)?;
     m.add_function(wrap_pyfunction!(end_frame, m)?)?;
     m.add_function(wrap_pyfunction!(close_window, m)?)?;
     m.add_function(wrap_pyfunction!(get_fps, m)?)?;

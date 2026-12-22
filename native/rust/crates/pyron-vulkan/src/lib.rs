@@ -1,6 +1,7 @@
 //! PYRON Vulkan 1.3+ backend foundation powered by `ash`.
 
 pub mod buffer;
+pub mod builtin_font;
 pub mod device;
 pub mod instance;
 pub mod memory;

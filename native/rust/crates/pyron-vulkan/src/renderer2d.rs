@@ -1076,6 +1076,31 @@ impl InteractiveWindow2D {
         }
     }
 
+    /// Renders `text` natively using the built-in 5x7 bitmap font (zero external assets).
+    pub fn write_text(&mut self, text: &str, x: f32, y: f32, scale: f32, color: [f32; 4]) {
+        let s = scale.max(1.0);
+        let step = 6.0 * s;
+        let mut cursor_x = x;
+        for ch in text.chars() {
+            if let Some(rows) = crate::builtin_font::glyph_5x7(ch) {
+                for (row_idx, &bits) in rows.iter().enumerate() {
+                    for col_idx in 0..5u8 {
+                        if (bits & (1 << (4 - col_idx))) != 0 {
+                            self.fill_rect(
+                                cursor_x + (col_idx as f32) * s,
+                                y + (row_idx as f32) * s,
+                                s,
+                                s,
+                                color,
+                            );
+                        }
+                    }
+                }
+            }
+            cursor_x += step;
+        }
+    }
+
     pub fn end_frame(&mut self) -> PyronResult<()> {
         if let (Some(window), Some(renderer)) = (&self.state.window, &mut self.state.renderer) {
             renderer.draw_rects(window, self.state.clear_color, &self.state.pending_rects)?;

@@ -40,8 +40,8 @@ This roadmap tracks PYRON's incremental implementation strictly against real, ve
 | **J** | Advanced Game Systems (`pyron.systems`: timers, particles, JSON scenes) | **Complete** (committing) |
 | **K** | Developer UI & Debug Tools (`pyron.debug.dev_ui` on `pyron.UI`) | **Complete** (committed `289c342`) |
 | **MP-1** | v0.2.0 — Two-Player & Four-Player Offline Local Multiplayer (`LocalSession`, `Player`, split-screen) | **Complete** (committed `19a5d22`) |
-| **MP-2** | LAN Host/Client Networking & Discovery (`pyron-network`, `LanHost`, `LanClient`) | **Complete** (committing) |
-| **MP-3** | Replication, Snapshot Interpolation & Dedicated Server | Next |
+| **MP-2** | LAN Host/Client Networking & Discovery (`pyron-network`, `LanHost`, `LanClient`) | **Complete** (committed `19753e2`) |
+| **MP-3** | Lobby, Chat, Snapshot Interpolation, Localization (Tamil UTF-8) & Dedicated Server | **Complete** (committing) |
 
 ---
 

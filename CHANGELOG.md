@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [0.2.0] - 2026-12-22
 
 ### Added
+- **Multiplayer Milestone 3 — Lobby, Interpolation, Localization & Dedicated Server:**
+  - Added `python/src/pyron/multiplayer/lobby.py` (`Lobby`, `LobbyMember`, `ChatMessage`), `replication.py` (`SnapshotInterpolator`, `NetworkStats`), `python/src/pyron/localization.py` (UTF-8 localization with fallback & Tamil support), `examples/multiplayer/dedicated_server.py`, and `tests/python/test_multiplayer_advanced.py`.
 - **Multiplayer Milestone 2 — LAN Host/Client Networking & Discovery:**
   - `pyron-network`: Added `protocol.rs` (versioned `PYRN` binary packet codec with strict bounds/UTF-8/finite-float validation) and non-blocking UDP `LanHost` / `LanClient` with discovery, join/full-reject, state updates, ping/pong, and `NetStats`.
   - `pyron-python` & Python API: Exposed `NativeLanHost`, `NativeLanClient`, `pyron.multiplayer.LanHost`, `pyron.multiplayer.LanClient`, and `tests/python/test_multiplayer_lan.py`.

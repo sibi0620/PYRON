@@ -19,7 +19,7 @@ pub use instance::{VulkanInstance, VALIDATION_LAYER_NAME};
 pub use memory::{find_memory_type, MemoryTracker};
 pub use pipeline::TrianglePipeline;
 pub use presentation::{run_triangle_window, PresentationSummary};
-pub use renderer2d::{run_vulkan_2d_app, App2DSummary, Frame2DOutput, Rect2D};
+pub use renderer2d::{run_vulkan_2d_app, App2DSummary, Frame2DOutput, InteractiveWindow2D, Rect2D};
 pub use renderer3d::{
     run_vulkan_3d_app, run_vulkan_mesh_app, App3DSummary, Frame3DOutput, Instance3D, Vertex3D,
 };

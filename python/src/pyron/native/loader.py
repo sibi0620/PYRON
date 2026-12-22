@@ -43,6 +43,21 @@ NativeLanHost = _native.NativeLanHost
 NativeLanClient = _native.NativeLanClient
 
 
+init_window = _native.init_window
+set_target_fps = _native.set_target_fps
+window_should_close = _native.window_should_close
+begin_frame = _native.begin_frame
+clear_screen = _native.clear_screen
+fill_rect = _native.fill_rect
+end_frame = _native.end_frame
+close_window = _native.close_window
+get_fps = _native.get_fps
+get_frame_time = _native.get_frame_time
+get_screen_width = _native.get_screen_width
+get_screen_height = _native.get_screen_height
+key_down = _native.key_down
+key_pressed = _native.key_pressed
+
 aabb2d_intersects = _native.aabb2d_intersects
 aabb2d_intersects_batch = _native.aabb2d_intersects_batch
 count_aabb2d_intersections = _native.count_aabb2d_intersections

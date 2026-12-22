@@ -2516,6 +2516,201 @@ fn load_model_info<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyDi
     Ok(dict)
 }
 
+thread_local! {
+    static EASY_WINDOW: std::cell::RefCell<Option<pyron_vulkan::InteractiveWindow2D>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Converts a color tuple `(r, g, b[, a])` — either `0..255` ints (like `pyron.RED`)
+/// or `0.0..1.0` floats — into normalized `[f32; 4]`.
+fn extract_color_rgba(obj: &Bound<'_, PyAny>) -> PyResult<[f32; 4]> {
+    let ptr = obj.as_ptr();
+    // SAFETY: Valid borrowed Python tuple.
+    unsafe {
+        if pyo3::ffi::PyTuple_CheckExact(ptr) != 0 {
+            let n = pyo3::ffi::PyTuple_GET_SIZE(ptr);
+            if n == 3 || n == 4 {
+                let mut vals = [0.0f32; 4];
+                vals[3] = 1.0;
+                let mut all_ints = true;
+                for (i, slot) in vals.iter_mut().enumerate().take(n as usize) {
+                    let item = pyo3::ffi::PyTuple_GET_ITEM(ptr, i as isize);
+                    if pyo3::ffi::PyLong_CheckExact(item) != 0 {
+                        *slot = pyo3::ffi::PyLong_AsDouble(item) as f32;
+                    } else if pyo3::ffi::PyFloat_CheckExact(item) != 0 {
+                        all_ints = false;
+                        *slot = pyo3::ffi::PyFloat_AS_DOUBLE(item) as f32;
+                    } else {
+                        all_ints = false;
+                        *slot = Borrowed::from_ptr(obj.py(), item).extract::<f32>()?;
+                    }
+                }
+                if all_ints {
+                    return Ok([
+                        vals[0] / 255.0,
+                        vals[1] / 255.0,
+                        vals[2] / 255.0,
+                        if n == 4 { vals[3] / 255.0 } else { 1.0 },
+                    ]);
+                }
+                return Ok(vals);
+            }
+        }
+    }
+    let vals: Vec<f32> = obj.extract()?;
+    match vals.as_slice() {
+        [r, g, b] => Ok([*r, *g, *b, 1.0]),
+        [r, g, b, a] => Ok([*r, *g, *b, *a]),
+        _ => Err(InvalidArgumentError::new_err(
+            "color must be a 3- or 4-tuple (r, g, b[, a])",
+        )),
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature = (width, height, title = "PYRON", target_fps = 0, request_validation = false))]
+fn init_window(
+    width: u32,
+    height: u32,
+    title: &str,
+    target_fps: u32,
+    request_validation: bool,
+) -> PyResult<()> {
+    let vert = std::fs::read("shaders/compiled/quad.vert.spv")
+        .map_err(|e| InvalidArgumentError::new_err(format!("failed to read quad.vert.spv: {e}")))?;
+    let frag = std::fs::read("shaders/compiled/quad.frag.spv")
+        .map_err(|e| InvalidArgumentError::new_err(format!("failed to read quad.frag.spv: {e}")))?;
+    let log_on = std::env::var("PYRON_LOG_LEVEL")
+        .ok()
+        .and_then(|s| s.parse::<i32>().ok())
+        .map_or(true, |lvl| lvl <= 3);
+    if log_on {
+        let info = pyron_core::backend_info();
+        println!(
+            "INFO: Initializing PYRON {} ({}, {}, {})",
+            info.engine_version, info.target_os, info.target_arch, info.profile
+        );
+    }
+    let enable_validation =
+        request_validation || std::env::var("PYRON_VULKAN_VALIDATION").as_deref() == Ok("1");
+    let mut win = pyron_vulkan::InteractiveWindow2D::new(
+        width,
+        height,
+        title,
+        &vert,
+        &frag,
+        enable_validation,
+    )
+    .map_err(map_err)?;
+    if target_fps > 0 {
+        win.set_target_fps(target_fps);
+    }
+    EASY_WINDOW.with(|cell| {
+        *cell.borrow_mut() = Some(win);
+    });
+    Ok(())
+}
+
+#[pyfunction]
+fn set_target_fps(fps: u32) {
+    EASY_WINDOW.with(|cell| {
+        if let Some(win) = cell.borrow_mut().as_mut() {
+            win.set_target_fps(fps);
+        }
+    });
+}
+
+#[pyfunction]
+fn window_should_close() -> bool {
+    EASY_WINDOW.with(|cell| {
+        cell.borrow_mut()
+            .as_mut()
+            .map_or(true, |w| w.window_should_close())
+    })
+}
+
+#[pyfunction]
+fn begin_frame() {
+    EASY_WINDOW.with(|cell| {
+        if let Some(win) = cell.borrow_mut().as_mut() {
+            win.begin_frame();
+        }
+    });
+}
+
+#[pyfunction]
+fn clear_screen(color: &Bound<'_, PyAny>) -> PyResult<()> {
+    let c = extract_color_rgba(color)?;
+    EASY_WINDOW.with(|cell| {
+        if let Some(win) = cell.borrow_mut().as_mut() {
+            win.clear_screen(c);
+        }
+    });
+    Ok(())
+}
+
+#[pyfunction]
+fn fill_rect(x: f32, y: f32, w: f32, h: f32, color: &Bound<'_, PyAny>) -> PyResult<()> {
+    let c = extract_color_rgba(color)?;
+    EASY_WINDOW.with(|cell| {
+        if let Some(win) = cell.borrow_mut().as_mut() {
+            win.fill_rect(x, y, w, h, c);
+        }
+    });
+    Ok(())
+}
+
+#[pyfunction]
+fn end_frame() -> PyResult<()> {
+    EASY_WINDOW.with(|cell| {
+        if let Some(win) = cell.borrow_mut().as_mut() {
+            win.end_frame().map_err(map_err)?;
+        }
+        Ok(())
+    })
+}
+
+#[pyfunction]
+fn close_window() {
+    EASY_WINDOW.with(|cell| {
+        if let Some(mut win) = cell.borrow_mut().take() {
+            win.close();
+        }
+    });
+}
+
+#[pyfunction]
+fn get_fps() -> f32 {
+    EASY_WINDOW.with(|cell| cell.borrow().as_ref().map_or(0.0, |w| w.get_fps()))
+}
+
+#[pyfunction]
+fn get_frame_time() -> f32 {
+    EASY_WINDOW.with(|cell| cell.borrow().as_ref().map_or(0.0, |w| w.get_frame_time()))
+}
+
+#[pyfunction]
+fn get_screen_width() -> u32 {
+    EASY_WINDOW.with(|cell| cell.borrow().as_ref().map_or(0, |w| w.get_screen_width()))
+}
+
+#[pyfunction]
+fn get_screen_height() -> u32 {
+    EASY_WINDOW.with(|cell| cell.borrow().as_ref().map_or(0, |w| w.get_screen_height()))
+}
+
+#[pyfunction]
+fn key_down(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    EASY_WINDOW.with(|cell| cell.borrow().as_ref().is_some_and(|w| w.key_down(&k)))
+}
+
+#[pyfunction]
+fn key_pressed(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    EASY_WINDOW.with(|cell| cell.borrow().as_ref().is_some_and(|w| w.key_pressed(&k)))
+}
+
 /// Opens a native Vulkan 3D window viewing any Blender `.glb`, `.gltf`, or `.obj` model.
 #[pyfunction]
 #[pyo3(signature = (
@@ -2876,6 +3071,20 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(probe_vulkan, m)?)?;
     m.add_function(wrap_pyfunction!(probe_vulkan_buffers, m)?)?;
     m.add_function(wrap_pyfunction!(run_vulkan_triangle, m)?)?;
+    m.add_function(wrap_pyfunction!(init_window, m)?)?;
+    m.add_function(wrap_pyfunction!(set_target_fps, m)?)?;
+    m.add_function(wrap_pyfunction!(window_should_close, m)?)?;
+    m.add_function(wrap_pyfunction!(begin_frame, m)?)?;
+    m.add_function(wrap_pyfunction!(clear_screen, m)?)?;
+    m.add_function(wrap_pyfunction!(fill_rect, m)?)?;
+    m.add_function(wrap_pyfunction!(end_frame, m)?)?;
+    m.add_function(wrap_pyfunction!(close_window, m)?)?;
+    m.add_function(wrap_pyfunction!(get_fps, m)?)?;
+    m.add_function(wrap_pyfunction!(get_frame_time, m)?)?;
+    m.add_function(wrap_pyfunction!(get_screen_width, m)?)?;
+    m.add_function(wrap_pyfunction!(get_screen_height, m)?)?;
+    m.add_function(wrap_pyfunction!(key_down, m)?)?;
+    m.add_function(wrap_pyfunction!(key_pressed, m)?)?;
     m.add_function(wrap_pyfunction!(run_vulkan_2d, m)?)?;
     m.add_function(wrap_pyfunction!(run_vulkan_3d, m)?)?;
     m.add_function(wrap_pyfunction!(run_vulkan_model, m)?)?;

@@ -885,3 +885,284 @@ where
         ))
     })
 }
+
+/// Pull-based native `winit` + Vulkan 2D window enabling beginner-friendly
+/// `init_window` / `window_should_close` / `begin_frame` / `end_frame` loops
+/// with zero performance compromise.
+pub struct InteractiveWindow2D {
+    event_loop: EventLoop<()>,
+    state: EasyWindowState,
+}
+
+struct EasyWindowState {
+    title: String,
+    width: u32,
+    height: u32,
+    request_validation: bool,
+    vert_spirv: Vec<u8>,
+    frag_spirv: Vec<u8>,
+    window: Option<Window>,
+    renderer: Option<Renderer2D>,
+    init_err: Option<PyronError>,
+    should_close: bool,
+    clear_color: [f32; 4],
+    pending_rects: Vec<Rect2D>,
+    keys_down: HashSet<&'static str>,
+    keys_pressed: HashSet<&'static str>,
+    target_fps: u32,
+    frame_start: Instant,
+    last_frame: Instant,
+    render_start: Instant,
+    dt: f32,
+    fps: f32,
+}
+
+impl ApplicationHandler for EasyWindowState {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attrs = Window::default_attributes()
+            .with_title(&self.title)
+            .with_inner_size(LogicalSize::new(self.width, self.height));
+        let window = match event_loop.create_window(attrs) {
+            Ok(w) => w,
+            Err(e) => {
+                self.init_err = Some(PyronError::Internal(format!(
+                    "failed to create winit window: {e}"
+                )));
+                self.should_close = true;
+                return;
+            }
+        };
+        match Renderer2D::new(
+            &window,
+            &self.title,
+            self.request_validation,
+            &self.vert_spirv,
+            &self.frag_spirv,
+        ) {
+            Ok(renderer) => {
+                if log_info_enabled() {
+                    println!(
+                        "INFO: WINDOW: [{}] initialized successfully ({}x{})",
+                        self.title, self.width, self.height
+                    );
+                }
+                self.window = Some(window);
+                self.renderer = Some(renderer);
+                let now = Instant::now();
+                self.last_frame = now;
+                self.frame_start = now;
+                self.render_start = now;
+            }
+            Err(err) => {
+                self.init_err = Some(err);
+                self.should_close = true;
+            }
+        }
+    }
+
+    fn window_event(&mut self, _event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => self.should_close = true,
+            WindowEvent::Resized(_) => {
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.needs_resize = true;
+                }
+            }
+            WindowEvent::KeyboardInput { event: key_ev, .. } => {
+                if let PhysicalKey::Code(code) = key_ev.physical_key {
+                    if let Some(name) = map_keycode(code) {
+                        match key_ev.state {
+                            ElementState::Pressed => {
+                                if self.keys_down.insert(name) {
+                                    self.keys_pressed.insert(name);
+                                }
+                            }
+                            ElementState::Released => {
+                                self.keys_down.remove(name);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl InteractiveWindow2D {
+    /// Opens a native Vulkan 2D window immediately using `pump_app_events`.
+    pub fn new(
+        width: u32,
+        height: u32,
+        title: &str,
+        vert_spirv: &[u8],
+        frag_spirv: &[u8],
+        request_validation: bool,
+    ) -> PyronResult<Self> {
+        use std::time::Duration;
+        use winit::platform::pump_events::EventLoopExtPumpEvents;
+
+        let mut event_loop = EventLoop::new()
+            .map_err(|e| PyronError::Internal(format!("failed to create event loop: {e}")))?;
+        event_loop.set_control_flow(ControlFlow::Poll);
+
+        let now = Instant::now();
+        let mut state = EasyWindowState {
+            title: title.to_string(),
+            width,
+            height,
+            request_validation,
+            vert_spirv: vert_spirv.to_vec(),
+            frag_spirv: frag_spirv.to_vec(),
+            window: None,
+            renderer: None,
+            init_err: None,
+            should_close: false,
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+            pending_rects: Vec::with_capacity(MAX_RECTS_PER_FRAME),
+            keys_down: HashSet::new(),
+            keys_pressed: HashSet::new(),
+            target_fps: 0,
+            frame_start: now,
+            last_frame: now,
+            render_start: now,
+            dt: 0.0,
+            fps: 0.0,
+        };
+
+        // Pump once to trigger `resumed()` and create the OS window + Vulkan context.
+        let _ = event_loop.pump_app_events(Some(Duration::ZERO), &mut state);
+        if let Some(err) = state.init_err.take() {
+            return Err(err);
+        }
+        Ok(Self { event_loop, state })
+    }
+
+    pub fn set_target_fps(&mut self, fps: u32) {
+        self.state.target_fps = fps;
+    }
+
+    pub fn window_should_close(&mut self) -> bool {
+        use std::time::Duration;
+        use winit::platform::pump_events::EventLoopExtPumpEvents;
+
+        let _ = self
+            .event_loop
+            .pump_app_events(Some(Duration::ZERO), &mut self.state);
+        self.state.should_close
+    }
+
+    pub fn begin_frame(&mut self) {
+        let now = Instant::now();
+        self.state.dt = now
+            .duration_since(self.state.last_frame)
+            .as_secs_f32()
+            .clamp(0.0, 0.1);
+        self.state.last_frame = now;
+        self.state.frame_start = now;
+        self.state.pending_rects.clear();
+    }
+
+    pub fn clear_screen(&mut self, color: [f32; 4]) {
+        self.state.clear_color = color;
+    }
+
+    pub fn fill_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
+        if self.state.pending_rects.len() < MAX_RECTS_PER_FRAME {
+            self.state.pending_rects.push(Rect2D { x, y, w, h, color });
+        }
+    }
+
+    pub fn end_frame(&mut self) -> PyronResult<()> {
+        if let (Some(window), Some(renderer)) = (&self.state.window, &mut self.state.renderer) {
+            renderer.draw_rects(window, self.state.clear_color, &self.state.pending_rects)?;
+        }
+        self.state.keys_pressed.clear();
+
+        if self.state.target_fps > 0 {
+            let target_ms = 1000.0 / (self.state.target_fps as f64);
+            let elapsed_ms = self.state.frame_start.elapsed().as_secs_f64() * 1000.0;
+            if elapsed_ms < target_ms {
+                let remain = target_ms - elapsed_ms;
+                if remain > 1.5 {
+                    std::thread::sleep(std::time::Duration::from_secs_f64((remain - 1.0) / 1000.0));
+                }
+                while self.state.frame_start.elapsed().as_secs_f64() * 1000.0 < target_ms {
+                    std::hint::spin_loop();
+                }
+            }
+        }
+
+        let frame_secs = self.state.frame_start.elapsed().as_secs_f32();
+        if frame_secs > 0.0 {
+            let inst_fps = 1.0 / frame_secs;
+            self.state.fps = if self.state.fps <= 0.0 {
+                inst_fps
+            } else {
+                self.state.fps * 0.9 + inst_fps * 0.1
+            };
+        }
+        Ok(())
+    }
+
+    pub fn get_fps(&self) -> f32 {
+        self.state.fps
+    }
+
+    pub fn get_frame_time(&self) -> f32 {
+        self.state.dt
+    }
+
+    pub fn get_screen_width(&self) -> u32 {
+        self.state
+            .window
+            .as_ref()
+            .map(|w| w.inner_size().width)
+            .unwrap_or(self.state.width)
+    }
+
+    pub fn get_screen_height(&self) -> u32 {
+        self.state
+            .window
+            .as_ref()
+            .map(|w| w.inner_size().height)
+            .unwrap_or(self.state.height)
+    }
+
+    pub fn key_down(&self, key: &str) -> bool {
+        self.state.keys_down.contains(key)
+    }
+
+    pub fn key_pressed(&self, key: &str) -> bool {
+        self.state.keys_pressed.contains(key)
+    }
+
+    pub fn close(&mut self) {
+        if let Some(renderer) = &mut self.state.renderer {
+            let render_ms = self.state.render_start.elapsed().as_secs_f64() * 1000.0;
+            let fps = if render_ms > 0.0 {
+                (renderer.frames_presented as f64) / (render_ms / 1000.0)
+            } else {
+                0.0
+            };
+            let frames = renderer.frames_presented;
+            renderer.cleanup();
+            if log_info_enabled() {
+                println!(
+                    "INFO: WINDOW: Closed cleanly ({frames} frames, {render_ms:.2} ms, {fps:.1} FPS)"
+                );
+            }
+        }
+        self.state.renderer = None;
+        self.state.window = None;
+    }
+}
+
+impl Drop for InteractiveWindow2D {
+    fn drop(&mut self) {
+        self.close();
+    }
+}

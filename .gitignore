@@ -24,6 +24,8 @@ compile_commands.json
 python/src/pyron/_native*.pyd
 python/src/pyron/_native*.so
 python/src/pyron/_native*.dylib
+python/src/pyron/_native*.pdb
+*.pdb
 
 # Shaders
 shaders/compiled/*.spv

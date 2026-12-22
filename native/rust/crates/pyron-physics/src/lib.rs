@@ -214,4 +214,48 @@ mod tests {
         let hit = world.raycast([0.0, 2.0, 0.0], [0.0, 0.0, -1.0]);
         assert_eq!(hit.map(|(id, _)| id), Some(static_id));
     }
+
+    #[test]
+    fn rapier3d_rigid_body_simulation_steps_under_gravity() {
+        use rapier3d::prelude::*;
+
+        let mut bodies = RigidBodySet::new();
+        let mut colliders = ColliderSet::new();
+        let body = RigidBodyBuilder::dynamic()
+            .translation(vector![0.0, 10.0, 0.0])
+            .build();
+        let handle = bodies.insert(body);
+        colliders.insert_with_parent(ColliderBuilder::ball(0.5).build(), handle, &mut bodies);
+
+        let gravity = vector![0.0, -9.81, 0.0];
+        let integration_params = IntegrationParameters::default();
+        let mut pipeline = PhysicsPipeline::new();
+        let mut island_manager = IslandManager::new();
+        let mut broad_phase = DefaultBroadPhase::new();
+        let mut narrow_phase = NarrowPhase::new();
+        let mut impulse_joints = ImpulseJointSet::new();
+        let mut multibody_joints = MultibodyJointSet::new();
+        let mut ccd_solver = CCDSolver::new();
+        let mut query_pipeline = QueryPipeline::new();
+
+        for _ in 0..30 {
+            pipeline.step(
+                &gravity,
+                &integration_params,
+                &mut island_manager,
+                &mut broad_phase,
+                &mut narrow_phase,
+                &mut bodies,
+                &mut colliders,
+                &mut impulse_joints,
+                &mut multibody_joints,
+                &mut ccd_solver,
+                Some(&mut query_pipeline),
+                &(),
+                &(),
+            );
+        }
+
+        assert!(bodies[handle].translation().y < 10.0);
+    }
 }

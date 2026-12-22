@@ -8,3 +8,4 @@ description = "Fixed-timestep 2D/3D collision detection, rigid body dynamics, an
 
 [dependencies]
 pyron-core.workspace = true
+rapier3d.workspace = true

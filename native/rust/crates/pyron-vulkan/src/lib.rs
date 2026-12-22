@@ -11,6 +11,7 @@ pub mod renderer3d;
 pub mod shader;
 pub mod surface;
 pub mod swapchain;
+pub mod texture;
 
 pub use buffer::{BufferUsage, DeferredDeletionQueue, GpuBuffer};
 pub use device::{VulkanDevice, VulkanDeviceInfo};
@@ -19,10 +20,13 @@ pub use memory::{find_memory_type, MemoryTracker};
 pub use pipeline::TrianglePipeline;
 pub use presentation::{run_triangle_window, PresentationSummary};
 pub use renderer2d::{run_vulkan_2d_app, App2DSummary, Frame2DOutput, Rect2D};
-pub use renderer3d::{run_vulkan_3d_app, App3DSummary, Frame3DOutput, Instance3D};
+pub use renderer3d::{
+    run_vulkan_3d_app, run_vulkan_mesh_app, App3DSummary, Frame3DOutput, Instance3D, Vertex3D,
+};
 pub use shader::{validate_spirv_bytes, SPIRV_MAGIC};
 pub use surface::VulkanSurface;
 pub use swapchain::VulkanSwapchain;
+pub use texture::{probe_vulkan_texture, GpuTexture, TextureProbeResult};
 
 use pyron_core::PyronResult;
 

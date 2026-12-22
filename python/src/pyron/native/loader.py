@@ -159,6 +159,49 @@ def run_vulkan_3d(
     )
 
 
+def load_image_info(path: str) -> dict[str, Any]:
+    """Decode an image (PNG/JPEG/BMP/TGA/WebP/HDR) via `pyron-assets` and return metadata."""
+    return dict(_native.load_image_info(path))
+
+
+def probe_vulkan_texture(path: str, *, request_validation: bool = False) -> dict[str, Any]:
+    """Upload an image file to a real Vulkan `VkImage` + `VkSampler` and verify zero-leak cleanup."""
+    return dict(_native.probe_vulkan_texture(path, request_validation=request_validation))
+
+
+def load_model_info(path: str) -> dict[str, Any]:
+    """Load a `.glb`, `.gltf`, or `.obj` 3D model and return mesh/material metadata."""
+    return dict(_native.load_model_info(path))
+
+
+def run_vulkan_model(
+    path: str,
+    *,
+    title: str | None = None,
+    width: int = 1280,
+    height: int = 720,
+    vert_spirv_path: str = "shaders/compiled/mesh.vert.spv",
+    frag_spirv_path: str = "shaders/compiled/mesh.frag.spv",
+    request_validation: bool = False,
+    max_frames: int | None = None,
+    color: tuple[float, float, float, float] = (0.85, 0.87, 0.92, 1.0),
+) -> dict[str, Any]:
+    """Open a native Vulkan 3D window viewing any Blender `.glb`, `.gltf`, or `.obj` model."""
+    return dict(
+        _native.run_vulkan_model(
+            path=path,
+            title=title,
+            width=width,
+            height=height,
+            vert_spirv_path=vert_spirv_path,
+            frag_spirv_path=frag_spirv_path,
+            request_validation=request_validation,
+            max_frames=max_frames,
+            color=color,
+        )
+    )
+
+
 def transform_points_2d(
     points: Sequence[tuple[float, float]],
     offset: tuple[float, float] = (0.0, 0.0),

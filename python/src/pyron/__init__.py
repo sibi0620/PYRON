@@ -114,12 +114,16 @@ from pyron.native.loader import (
     check_version_compatibility,
     get_backend_info,
     is_shutdown,
+    load_image_info,
+    load_model_info,
     native_abi_version,
     native_version,
     probe_vulkan,
     probe_vulkan_buffers,
+    probe_vulkan_texture,
     run_vulkan_2d,
     run_vulkan_3d,
+    run_vulkan_model,
     run_vulkan_triangle,
     shutdown,
     sum_f32_buffer,
@@ -137,7 +141,7 @@ from pyron.scene import Scene, SceneManager
 from pyron.ui import UI
 from pyron.window import Window
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 check_version_compatibility(__version__)
 
@@ -241,6 +245,8 @@ __all__ = [
     "is_key_down",
     "is_key_pressed",
     "is_key_released",
+    "load_image_info",
+    "load_model_info",
     "log",
     "log_debug",
     "log_error",
@@ -257,8 +263,10 @@ __all__ = [
     "native_version",
     "probe_vulkan",
     "probe_vulkan_buffers",
+    "probe_vulkan_texture",
     "run_vulkan_2d",
     "run_vulkan_3d",
+    "run_vulkan_model",
     "run_vulkan_triangle",
     "set_trace_log_callback",
     "set_trace_log_color",

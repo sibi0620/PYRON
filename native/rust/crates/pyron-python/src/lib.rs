@@ -2453,7 +2453,241 @@ fn run_vulkan_3d<'py>(
     Ok(dict)
 }
 
-/// Transforms a batch of 2D `(x, y)` points in native Rust using a fast C-API list path.
+/// Decodes an image file (PNG/JPEG/BMP/TGA/WebP/HDR) via `pyron-assets` and returns metadata.
+#[pyfunction]
+fn load_image_info<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyDict>> {
+    let img = pyron_assets::ImageData::from_file(path).map_err(map_err)?;
+    let dict = PyDict::new(py);
+    dict.set_item("path", path)?;
+    dict.set_item("width", img.width)?;
+    dict.set_item("height", img.height)?;
+    dict.set_item("bytes", img.byte_len())?;
+    dict.set_item("format", "RGBA8")?;
+    Ok(dict)
+}
+
+/// Loads an image file and uploads it to a real Vulkan `VkImage` + `VkSampler`, verifying cleanup.
+#[pyfunction]
+#[pyo3(signature = (path, request_validation = false))]
+fn probe_vulkan_texture<'py>(
+    py: Python<'py>,
+    path: &str,
+    request_validation: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let img = pyron_assets::ImageData::from_file(path).map_err(map_err)?;
+    let res = py
+        .allow_threads(|| {
+            pyron_vulkan::probe_vulkan_texture(
+                img.width,
+                img.height,
+                &img.rgba8,
+                request_validation,
+            )
+        })
+        .map_err(map_err)?;
+    let dict = PyDict::new(py);
+    dict.set_item("width", res.width)?;
+    dict.set_item("height", res.height)?;
+    dict.set_item("bytes_uploaded", res.bytes_uploaded)?;
+    dict.set_item(
+        "live_allocations_after_cleanup",
+        res.live_allocations_after_cleanup,
+    )?;
+    dict.set_item("live_bytes_after_cleanup", res.live_bytes_after_cleanup)?;
+    dict.set_item("upload_ok", res.upload_ok)?;
+    Ok(dict)
+}
+
+/// Loads a `.glb`, `.gltf`, or `.obj` 3D model and returns mesh/material metadata.
+#[pyfunction]
+fn load_model_info<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyDict>> {
+    let model = pyron_gltf::GltfModel::load_auto(path).map_err(map_err)?;
+    let vertex_count: usize = model.meshes.iter().map(|m| m.vertices.len()).sum();
+    let index_count: usize = model.meshes.iter().map(|m| m.indices.len()).sum();
+    let dict = PyDict::new(py);
+    dict.set_item("path", path)?;
+    dict.set_item("mesh_count", model.meshes.len())?;
+    dict.set_item("vertex_count", vertex_count)?;
+    dict.set_item("index_count", index_count)?;
+    dict.set_item("triangle_count", index_count / 3)?;
+    dict.set_item("material_count", model.materials.len())?;
+    dict.set_item("node_count", model.node_count)?;
+    dict.set_item("animation_count", model.animation_count)?;
+    Ok(dict)
+}
+
+/// Opens a native Vulkan 3D window viewing any Blender `.glb`, `.gltf`, or `.obj` model.
+#[pyfunction]
+#[pyo3(signature = (
+    path,
+    title = None,
+    width = 1280,
+    height = 720,
+    vert_spirv_path = "shaders/compiled/mesh.vert.spv",
+    frag_spirv_path = "shaders/compiled/mesh.frag.spv",
+    request_validation = false,
+    max_frames = None,
+    color = (0.85, 0.87, 0.92, 1.0)
+))]
+#[allow(clippy::too_many_arguments)]
+fn run_vulkan_model<'py>(
+    py: Python<'py>,
+    path: &str,
+    title: Option<&str>,
+    width: u32,
+    height: u32,
+    vert_spirv_path: &str,
+    frag_spirv_path: &str,
+    request_validation: bool,
+    max_frames: Option<u64>,
+    color: (f32, f32, f32, f32),
+) -> PyResult<Bound<'py, PyDict>> {
+    let model = pyron_gltf::GltfModel::load_auto(path).map_err(map_err)?;
+    let mut vertices: Vec<pyron_vulkan::Vertex3D> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    let mut min_p = [f32::INFINITY; 3];
+    let mut max_p = [f32::NEG_INFINITY; 3];
+
+    for mesh in &model.meshes {
+        let base = vertices.len() as u32;
+        for v in &mesh.vertices {
+            for k in 0..3 {
+                min_p[k] = min_p[k].min(v.position[k]);
+                max_p[k] = max_p[k].max(v.position[k]);
+            }
+            vertices.push(pyron_vulkan::Vertex3D {
+                pos: v.position,
+                normal: v.normal,
+            });
+        }
+        for &idx in &mesh.indices {
+            indices.push(base + idx);
+        }
+    }
+    if vertices.is_empty() || indices.is_empty() {
+        return Err(InvalidArgumentError::new_err(format!(
+            "model '{path}' contains no renderable triangles"
+        )));
+    }
+
+    let center = [
+        (min_p[0] + max_p[0]) * 0.5,
+        (min_p[1] + max_p[1]) * 0.5,
+        (min_p[2] + max_p[2]) * 0.5,
+    ];
+    let extent = [
+        (max_p[0] - min_p[0]).max(0.1),
+        (max_p[1] - min_p[1]).max(0.1),
+        (max_p[2] - min_p[2]).max(0.1),
+    ];
+    let radius = (extent[0] * extent[0] + extent[1] * extent[1] + extent[2] * extent[2]).sqrt();
+    let base_color = model
+        .materials
+        .first()
+        .map(|m| m.base_color)
+        .unwrap_or([color.0, color.1, color.2, color.3]);
+
+    let vert = std::fs::read(vert_spirv_path).map_err(|e| {
+        InvalidArgumentError::new_err(format!(
+            "failed to read 3D vertex shader '{vert_spirv_path}': {e}"
+        ))
+    })?;
+    let frag = std::fs::read(frag_spirv_path).map_err(|e| {
+        InvalidArgumentError::new_err(format!(
+            "failed to read 3D fragment shader '{frag_spirv_path}': {e}"
+        ))
+    })?;
+    let win_title = title
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("PYRON Model Viewer — {path}"));
+    let log_on = std::env::var("PYRON_LOG_LEVEL")
+        .ok()
+        .and_then(|s| s.parse::<i32>().ok())
+        .map_or(true, |lvl| lvl <= 3);
+    if log_on {
+        let info = pyron_core::backend_info();
+        println!(
+            "INFO: Initializing PYRON {} Model Viewer ({}, {}, {})",
+            info.engine_version, info.target_os, info.target_arch, info.profile
+        );
+        println!(
+            "INFO: MODEL: Loaded '{}' ({} meshes, {} verts, {} tris)",
+            path,
+            model.meshes.len(),
+            vertices.len(),
+            indices.len() / 3
+        );
+    }
+
+    let enable_validation =
+        request_validation || std::env::var("PYRON_VULKAN_VALIDATION").as_deref() == Ok("1");
+    let mut yaw: f32 = 0.7;
+    let mut cam_y: f32 = center[1] + radius * 0.45;
+    let mut dist: f32 = radius * 1.9;
+    let mut elapsed: f32 = 0.0;
+
+    let summary = pyron_vulkan::run_vulkan_mesh_app(
+        &win_title,
+        width,
+        height,
+        &vert,
+        &frag,
+        &vertices,
+        &indices,
+        enable_validation,
+        max_frames,
+        |dt, _w, _h, keys| {
+            let should_quit = keys.contains("escape");
+            if keys.contains("a") || keys.contains("left") {
+                yaw -= 1.6 * dt;
+            }
+            if keys.contains("d") || keys.contains("right") {
+                yaw += 1.6 * dt;
+            }
+            if keys.contains("w") || keys.contains("up") {
+                cam_y += radius * 0.8 * dt;
+            }
+            if keys.contains("s") || keys.contains("down") {
+                cam_y -= radius * 0.8 * dt;
+            }
+            if keys.contains("q") {
+                dist = (dist - radius * dt).max(radius * 0.6);
+            }
+            if keys.contains("e") {
+                dist = (dist + radius * dt).min(radius * 6.0);
+            }
+            elapsed += dt;
+            let cam_pos = [
+                center[0] + yaw.cos() * dist,
+                cam_y,
+                center[2] + yaw.sin() * dist,
+            ];
+            let inst = pyron_vulkan::Instance3D::from_trs(
+                [0.0, 0.0, 0.0],
+                [1.0, 1.0, 1.0],
+                [0.0, elapsed * 0.4, 0.0],
+                base_color,
+            );
+            Ok(pyron_vulkan::Frame3DOutput {
+                clear_color: [0.06, 0.08, 0.14, 1.0],
+                camera_pos: cam_pos,
+                camera_target: center,
+                instances: vec![inst],
+                title: None,
+                should_quit,
+            })
+        },
+    )
+    .map_err(map_err)?;
+
+    let dict = PyDict::new(py);
+    dict.set_item("frames_presented", summary.frames_presented)?;
+    dict.set_item("device_name", summary.device_name)?;
+    dict.set_item("validation_enabled", summary.validation_enabled)?;
+    dict.set_item("render_duration_ms", summary.render_duration_ms)?;
+    dict.set_item("fps", summary.fps)?;
+    Ok(dict)
+}
 #[pyfunction]
 fn transform_points_2d(
     py: Python<'_>,
@@ -2644,6 +2878,10 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_vulkan_triangle, m)?)?;
     m.add_function(wrap_pyfunction!(run_vulkan_2d, m)?)?;
     m.add_function(wrap_pyfunction!(run_vulkan_3d, m)?)?;
+    m.add_function(wrap_pyfunction!(run_vulkan_model, m)?)?;
+    m.add_function(wrap_pyfunction!(load_image_info, m)?)?;
+    m.add_function(wrap_pyfunction!(probe_vulkan_texture, m)?)?;
+    m.add_function(wrap_pyfunction!(load_model_info, m)?)?;
     m.add_function(wrap_pyfunction!(transform_points_2d, m)?)?;
     m.add_function(wrap_pyfunction!(transform_points_2d_buffer, m)?)?;
     m.add_function(wrap_pyfunction!(sum_f32_buffer, m)?)?;

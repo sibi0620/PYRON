@@ -564,7 +564,9 @@ struct Renderer3D {
     depth: DepthImage,
     pipeline: MeshPipeline3D,
     framebuffers: Vec<vk::Framebuffer>,
-    cube_vb: Option<GpuBuffer>,
+    mesh_vb: Option<GpuBuffer>,
+    mesh_ib: Option<GpuBuffer>,
+    mesh_index_count: u32,
     instance_buffers: Vec<GpuBuffer>,
     mem_tracker: MemoryTracker,
     command_pool: vk::CommandPool,
@@ -584,6 +586,8 @@ impl Renderer3D {
         request_validation: bool,
         vert_spirv: &[u8],
         frag_spirv: &[u8],
+        mesh_verts: &[Vertex3D],
+        mesh_indices: &[u32],
     ) -> PyronResult<Self> {
         let log_on = log_info_enabled();
         let display_handle = window
@@ -643,20 +647,46 @@ impl Renderer3D {
         }
 
         let mem_tracker = MemoryTracker::new();
-        let cube_verts = unit_cube_vertices();
-        let cube_bytes = unsafe {
+        let vb_bytes = unsafe {
             std::slice::from_raw_parts(
-                cube_verts.as_ptr().cast::<u8>(),
-                std::mem::size_of_val(&cube_verts),
+                mesh_verts.as_ptr().cast::<u8>(),
+                std::mem::size_of_val(mesh_verts),
             )
         };
-        let cube_vb = GpuBuffer::new_host_visible(
+        let mesh_vb = GpuBuffer::new_host_visible(
             &device,
-            cube_bytes.len() as u64,
+            vb_bytes.len().max(4) as u64,
             BufferUsage::Vertex,
             &mem_tracker,
         )?;
-        cube_vb.upload_bytes(&device, cube_bytes)?;
+        if !vb_bytes.is_empty() {
+            mesh_vb.upload_bytes(&device, vb_bytes)?;
+        }
+
+        let idx_bytes = unsafe {
+            std::slice::from_raw_parts(
+                mesh_indices.as_ptr().cast::<u8>(),
+                std::mem::size_of_val(mesh_indices),
+            )
+        };
+        let mesh_ib = GpuBuffer::new_host_visible(
+            &device,
+            idx_bytes.len().max(4) as u64,
+            BufferUsage::Index,
+            &mem_tracker,
+        )?;
+        if !idx_bytes.is_empty() {
+            mesh_ib.upload_bytes(&device, idx_bytes)?;
+        }
+        let mesh_index_count = mesh_indices.len() as u32;
+        if log_on {
+            println!(
+                "INFO: MESH: Uploaded {} vertices, {} indices ({} tris)",
+                mesh_verts.len(),
+                mesh_indices.len(),
+                mesh_indices.len() / 3
+            );
+        }
 
         let ib_bytes = (MAX_INSTANCES_PER_FRAME * std::mem::size_of::<Instance3D>()) as u64;
         let mut instance_buffers = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
@@ -720,7 +750,9 @@ impl Renderer3D {
             depth,
             pipeline,
             framebuffers,
-            cube_vb: Some(cube_vb),
+            mesh_vb: Some(mesh_vb),
+            mesh_ib: Some(mesh_ib),
+            mesh_index_count,
             instance_buffers,
             mem_tracker,
             command_pool,
@@ -907,14 +939,15 @@ impl Renderer3D {
                     0,
                     pc_bytes,
                 );
-                if let Some(cube_vb) = &self.cube_vb {
+                if let (Some(mesh_vb), Some(mesh_ib)) = (&self.mesh_vb, &self.mesh_ib) {
                     dev.cmd_bind_vertex_buffers(
                         cmd,
                         0,
-                        &[cube_vb.handle(), self.instance_buffers[frame].handle()],
+                        &[mesh_vb.handle(), self.instance_buffers[frame].handle()],
                         &[0, 0],
                     );
-                    dev.cmd_draw(cmd, CUBE_VERTEX_COUNT, inst_count as u32, 0, 0);
+                    dev.cmd_bind_index_buffer(cmd, mesh_ib.handle(), 0, vk::IndexType::UINT32);
+                    dev.cmd_draw_indexed(cmd, self.mesh_index_count, inst_count as u32, 0, 0, 0);
                 }
             }
             dev.cmd_end_render_pass(cmd);
@@ -967,8 +1000,11 @@ impl Renderer3D {
         let dev = self.device.handle();
         unsafe {
             let _ = dev.device_wait_idle();
-            if let Some(cube_vb) = self.cube_vb.take() {
-                cube_vb.destroy(&self.device, &self.mem_tracker);
+            if let Some(mesh_vb) = self.mesh_vb.take() {
+                mesh_vb.destroy(&self.device, &self.mem_tracker);
+            }
+            if let Some(mesh_ib) = self.mesh_ib.take() {
+                mesh_ib.destroy(&self.device, &self.mem_tracker);
             }
             for ib in self.instance_buffers.drain(..) {
                 ib.destroy(&self.device, &self.mem_tracker);
@@ -1024,6 +1060,8 @@ where
     request_validation: bool,
     vert_spirv: Vec<u8>,
     frag_spirv: Vec<u8>,
+    mesh_verts: Vec<Vertex3D>,
+    mesh_indices: Vec<u32>,
     callback: F,
     keys_down: HashSet<&'static str>,
     last_frame: Instant,
@@ -1062,6 +1100,8 @@ where
             self.request_validation,
             &self.vert_spirv,
             &self.frag_spirv,
+            &self.mesh_verts,
+            &self.mesh_indices,
         ) {
             Ok(renderer) => {
                 if log_info_enabled() {
@@ -1206,6 +1246,39 @@ pub fn run_vulkan_3d_app<F>(
 where
     F: FnMut(f32, u32, u32, &HashSet<&'static str>) -> PyronResult<Frame3DOutput>,
 {
+    let cube = unit_cube_vertices();
+    let indices: Vec<u32> = (0..CUBE_VERTEX_COUNT).collect();
+    run_vulkan_mesh_app(
+        title,
+        width,
+        height,
+        vert_spirv,
+        frag_spirv,
+        &cube,
+        &indices,
+        request_validation,
+        max_frames,
+        callback,
+    )
+}
+
+/// Runs a native `winit` + Vulkan 3D window rendering any indexed triangle mesh (`.glb`/`.gltf`/`.obj`).
+#[allow(clippy::too_many_arguments)]
+pub fn run_vulkan_mesh_app<F>(
+    title: &str,
+    width: u32,
+    height: u32,
+    vert_spirv: &[u8],
+    frag_spirv: &[u8],
+    mesh_verts: &[Vertex3D],
+    mesh_indices: &[u32],
+    request_validation: bool,
+    max_frames: Option<u64>,
+    callback: F,
+) -> PyronResult<App3DSummary>
+where
+    F: FnMut(f32, u32, u32, &HashSet<&'static str>) -> PyronResult<Frame3DOutput>,
+{
     let event_loop = EventLoop::new()
         .map_err(|e| PyronError::Internal(format!("failed to create event loop: {e}")))?;
     event_loop.set_control_flow(ControlFlow::Poll);
@@ -1218,6 +1291,8 @@ where
         request_validation,
         vert_spirv: vert_spirv.to_vec(),
         frag_spirv: frag_spirv.to_vec(),
+        mesh_verts: mesh_verts.to_vec(),
+        mesh_indices: mesh_indices.to_vec(),
         callback,
         keys_down: HashSet::new(),
         last_frame: Instant::now(),

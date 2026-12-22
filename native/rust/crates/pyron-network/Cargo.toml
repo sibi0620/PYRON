@@ -1,0 +1,10 @@
+[package]
+name = "pyron-network"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Non-blocking UDP LAN host/client networking, discovery, and validated binary protocol for PYRON."
+
+[dependencies]
+pyron-core.workspace = true

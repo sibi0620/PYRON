@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [0.2.0] - 2026-12-22
 
 ### Added
+- **Multiplayer Milestone 2 — LAN Host/Client Networking & Discovery:**
+  - `pyron-network`: Added `protocol.rs` (versioned `PYRN` binary packet codec with strict bounds/UTF-8/finite-float validation) and non-blocking UDP `LanHost` / `LanClient` with discovery, join/full-reject, state updates, ping/pong, and `NetStats`.
+  - `pyron-python` & Python API: Exposed `NativeLanHost`, `NativeLanClient`, `pyron.multiplayer.LanHost`, `pyron.multiplayer.LanClient`, and `tests/python/test_multiplayer_lan.py`.
 - **Multiplayer Milestone 1 — Local Offline Multiplayer:**
   - Added `python/src/pyron/multiplayer/` (`Player`, `PlayerInput` with independent per-player `NativeInput`, `LocalSession` with join/leave callbacks, 1/2/4-player split-screen viewport layout, and shared-camera midpoint).
   - Added `tests/python/test_multiplayer_local.py` and `examples/multiplayer/local_two_player.py`.

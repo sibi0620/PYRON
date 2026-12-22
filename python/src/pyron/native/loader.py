@@ -39,6 +39,8 @@ NativeAudioMixer = _native.NativeAudioMixer
 NativeSpriteAnimation = _native.NativeSpriteAnimation
 NativeKeyframeTrack = _native.NativeKeyframeTrack
 NativeUiContext = _native.NativeUiContext
+NativeLanHost = _native.NativeLanHost
+NativeLanClient = _native.NativeLanClient
 
 
 def aabb2d_intersects(

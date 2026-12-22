@@ -21,6 +21,7 @@ use pyron_core::events::EngineEvent;
 use pyron_core::handle::{HandleArena, ResourceHandle as CoreHandle};
 use pyron_ecs::{Entity as CoreEntity, Transform, World};
 use pyron_input::InputState;
+use pyron_network::{LanClient, LanHost, NetMessage};
 use pyron_physics::{BodyType, PhysicsWorld3D};
 use pyron_ui::{UiContext, UiInput, UiTheme};
 use pyron_window::{WindowConfig, WindowState};
@@ -1546,6 +1547,180 @@ impl PyNativeUiContext {
     }
 }
 
+fn net_message_to_dict(
+    py: Python<'_>,
+    addr: std::net::SocketAddr,
+    msg: NetMessage,
+) -> PyResult<PyObject> {
+    let d = PyDict::new(py);
+    d.set_item("addr", addr.to_string())?;
+    match msg {
+        NetMessage::JoinRequest { player_name } => {
+            d.set_item("type", "join_request")?;
+            d.set_item("player_name", player_name)?;
+        }
+        NetMessage::JoinAccept { player_id } => {
+            d.set_item("type", "join_accept")?;
+            d.set_item("player_id", player_id)?;
+        }
+        NetMessage::JoinReject { reason } => {
+            d.set_item("type", "join_reject")?;
+            d.set_item("reason", reason)?;
+        }
+        NetMessage::Leave { player_id } => {
+            d.set_item("type", "leave")?;
+            d.set_item("player_id", player_id)?;
+        }
+        NetMessage::PlayerState { player_id, x, y } => {
+            d.set_item("type", "player_state")?;
+            d.set_item("player_id", player_id)?;
+            d.set_item("x", x)?;
+            d.set_item("y", y)?;
+        }
+        NetMessage::DiscoveryQuery => {
+            d.set_item("type", "discovery_query")?;
+        }
+        NetMessage::DiscoveryResponse {
+            session_name,
+            player_count,
+            max_players,
+            port,
+        } => {
+            d.set_item("type", "discovery_response")?;
+            d.set_item("session_name", session_name)?;
+            d.set_item("player_count", player_count)?;
+            d.set_item("max_players", max_players)?;
+            d.set_item("port", port)?;
+        }
+        NetMessage::Ping { nonce } => {
+            d.set_item("type", "ping")?;
+            d.set_item("nonce", nonce)?;
+        }
+        NetMessage::Pong { nonce } => {
+            d.set_item("type", "pong")?;
+            d.set_item("nonce", nonce)?;
+        }
+    }
+    Ok(d.into_any().unbind())
+}
+
+/// Non-blocking UDP LAN host exposed to Python.
+#[pyclass(name = "NativeLanHost")]
+struct PyNativeLanHost {
+    inner: Mutex<LanHost>,
+}
+
+#[pymethods]
+impl PyNativeLanHost {
+    #[new]
+    #[pyo3(signature = (addr = "0.0.0.0:7777", session_name = "PYRON LAN", max_players = 8))]
+    fn new(addr: &str, session_name: &str, max_players: u8) -> PyResult<Self> {
+        let host = LanHost::bind(addr, session_name, max_players).map_err(map_err)?;
+        Ok(Self {
+            inner: Mutex::new(host),
+        })
+    }
+
+    #[getter]
+    fn port(&self) -> PyResult<u16> {
+        Ok(self.lock()?.port())
+    }
+
+    #[getter]
+    fn player_count(&self) -> PyResult<usize> {
+        Ok(self.lock()?.player_count())
+    }
+
+    fn poll(&self, py: Python<'_>) -> PyResult<Vec<PyObject>> {
+        let events = self.lock()?.poll();
+        events
+            .into_iter()
+            .map(|(addr, msg)| net_message_to_dict(py, addr, msg))
+            .collect()
+    }
+
+    fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let s = self.lock()?.stats();
+        let d = PyDict::new(py);
+        d.set_item("packets_sent", s.packets_sent)?;
+        d.set_item("packets_received", s.packets_received)?;
+        d.set_item("bytes_sent", s.bytes_sent)?;
+        d.set_item("bytes_received", s.bytes_received)?;
+        d.set_item("malformed_dropped", s.malformed_dropped)?;
+        Ok(d)
+    }
+}
+
+impl PyNativeLanHost {
+    fn lock(&self) -> PyResult<std::sync::MutexGuard<'_, LanHost>> {
+        self.inner
+            .lock()
+            .map_err(|_| PyronError::new_err("LAN host lock poisoned"))
+    }
+}
+
+/// Non-blocking UDP LAN client exposed to Python.
+#[pyclass(name = "NativeLanClient")]
+struct PyNativeLanClient {
+    inner: Mutex<LanClient>,
+}
+
+#[pymethods]
+impl PyNativeLanClient {
+    #[new]
+    fn new() -> PyResult<Self> {
+        let client = LanClient::new().map_err(map_err)?;
+        Ok(Self {
+            inner: Mutex::new(client),
+        })
+    }
+
+    fn send_discovery(&self, addr: &str) -> PyResult<()> {
+        self.lock()?
+            .send(addr, &NetMessage::DiscoveryQuery)
+            .map_err(map_err)
+    }
+
+    fn send_join(&self, addr: &str, player_name: &str) -> PyResult<()> {
+        self.lock()?
+            .send(
+                addr,
+                &NetMessage::JoinRequest {
+                    player_name: player_name.to_string(),
+                },
+            )
+            .map_err(map_err)
+    }
+
+    fn send_state(&self, addr: &str, player_id: u32, x: f32, y: f32) -> PyResult<()> {
+        self.lock()?
+            .send(addr, &NetMessage::PlayerState { player_id, x, y })
+            .map_err(map_err)
+    }
+
+    fn send_ping(&self, addr: &str, nonce: u64) -> PyResult<()> {
+        self.lock()?
+            .send(addr, &NetMessage::Ping { nonce })
+            .map_err(map_err)
+    }
+
+    fn poll(&self, py: Python<'_>) -> PyResult<Vec<PyObject>> {
+        let events = self.lock()?.poll();
+        events
+            .into_iter()
+            .map(|(addr, msg)| net_message_to_dict(py, addr, msg))
+            .collect()
+    }
+}
+
+impl PyNativeLanClient {
+    fn lock(&self) -> PyResult<std::sync::MutexGuard<'_, LanClient>> {
+        self.inner
+            .lock()
+            .map_err(|_| PyronError::new_err("LAN client lock poisoned"))
+    }
+}
+
 #[pyfunction]
 fn aabb2d_intersects(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
     pyron_physics::aabb2d_intersects(a, b)
@@ -1774,6 +1949,8 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyNativeSpriteAnimation>()?;
     m.add_class::<PyNativeKeyframeTrack>()?;
     m.add_class::<PyNativeUiContext>()?;
+    m.add_class::<PyNativeLanHost>()?;
+    m.add_class::<PyNativeLanClient>()?;
 
     m.add_function(wrap_pyfunction!(aabb2d_intersects, m)?)?;
     m.add_function(wrap_pyfunction!(circle2d_intersects, m)?)?;

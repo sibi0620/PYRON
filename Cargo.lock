@@ -1830,6 +1830,13 @@ name = "pyron-input"
 version = "0.2.0"
 
 [[package]]
+name = "pyron-network"
+version = "0.2.0"
+dependencies = [
+ "pyron-core",
+]
+
+[[package]]
 name = "pyron-physics"
 version = "0.2.0"
 dependencies = [
@@ -1849,6 +1856,7 @@ dependencies = [
  "pyron-core",
  "pyron-ecs",
  "pyron-input",
+ "pyron-network",
  "pyron-physics",
  "pyron-ui",
  "pyron-vulkan",

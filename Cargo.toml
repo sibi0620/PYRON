@@ -16,6 +16,7 @@ members = [
     "native/rust/crates/pyron-physics",
     "native/rust/crates/pyron-audio",
     "native/rust/crates/pyron-animation",
+    "native/rust/crates/pyron-network",
     "native/rust/crates/pyron-python",
 ]
 
@@ -52,3 +53,4 @@ pyron-ecs = { path = "native/rust/crates/pyron-ecs" }
 pyron-physics = { path = "native/rust/crates/pyron-physics" }
 pyron-audio = { path = "native/rust/crates/pyron-audio" }
 pyron-animation = { path = "native/rust/crates/pyron-animation" }
+pyron-network = { path = "native/rust/crates/pyron-network" }

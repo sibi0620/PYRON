@@ -3,7 +3,7 @@
 High-performance Python game development framework powered by Rust and Vulkan.
 """
 
-from pyron import animation, errors, graphics, multiplayer
+from pyron import animation, errors, graphics, log, multiplayer
 from pyron.animation import KeyframeTrack, SpriteAnimation
 from pyron.app import App
 from pyron.audio import AudioMixer
@@ -72,6 +72,29 @@ from pyron.input import (
     is_mouse_button_pressed,
     is_mouse_button_released,
 )
+from pyron.log import (
+    LOG_ALL,
+    LOG_DEBUG,
+    LOG_ERROR,
+    LOG_FATAL,
+    LOG_INFO,
+    LOG_NONE,
+    LOG_TRACE,
+    LOG_WARNING,
+    LogLevel,
+    get_trace_log_level,
+    log_debug,
+    log_error,
+    log_fatal,
+    log_info,
+    log_trace,
+    log_warning,
+    set_trace_log_callback,
+    set_trace_log_color,
+    set_trace_log_level,
+    set_trace_log_timestamps,
+    trace_log,
+)
 from pyron.multiplayer import LocalSession, Player
 from pyron.native.loader import (
     Entity,
@@ -137,6 +160,15 @@ __all__ = [
     "KEY_TAB",
     "KEY_UP",
     "KEY_W",
+    "LOG_ALL",
+    "LOG_DEBUG",
+    "LOG_ERROR",
+    "LOG_FATAL",
+    "LOG_INFO",
+    "LOG_NONE",
+    "LOG_TRACE",
+    "LOG_WARNING",
+    "LogLevel",
     "MAGENTA",
     "MOUSE_LEFT",
     "MOUSE_MIDDLE",
@@ -201,12 +233,20 @@ __all__ = [
     "get_input_state",
     "get_mouse_position",
     "get_mouse_wheel",
+    "get_trace_log_level",
     "graphics",
     "is_action_down",
     "is_action_pressed",
     "is_key_down",
     "is_key_pressed",
     "is_key_released",
+    "log",
+    "log_debug",
+    "log_error",
+    "log_fatal",
+    "log_info",
+    "log_trace",
+    "log_warning",
     "is_mouse_button_down",
     "is_mouse_button_pressed",
     "is_mouse_button_released",
@@ -218,8 +258,13 @@ __all__ = [
     "probe_vulkan_buffers",
     "run_vulkan_2d",
     "run_vulkan_triangle",
+    "set_trace_log_callback",
+    "set_trace_log_color",
+    "set_trace_log_level",
+    "set_trace_log_timestamps",
     "shutdown",
     "sum_f32_buffer",
+    "trace_log",
     "transform_points_2d",
     "transform_points_2d_buffer",
 ]

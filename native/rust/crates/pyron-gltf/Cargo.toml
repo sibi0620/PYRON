@@ -1,0 +1,12 @@
+[package]
+name = "pyron-gltf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "glTF 2.0 / GLB model, material, node hierarchy, and animation loader for PYRON."
+
+[dependencies]
+gltf.workspace = true
+pyron-3d.workspace = true
+pyron-core.workspace = true

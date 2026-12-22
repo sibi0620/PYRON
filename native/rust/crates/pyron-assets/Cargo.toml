@@ -1,0 +1,11 @@
+[package]
+name = "pyron-assets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Unified native asset manager and image decoding pipeline for PYRON."
+
+[dependencies]
+image.workspace = true
+pyron-core.workspace = true

@@ -44,6 +44,21 @@ impl PyronFont {
         scaled.height() + scaled.line_gap()
     }
 
+    pub fn ascent(&self) -> f32 {
+        let scaled = self.font.as_scaled(PxScale::from(self.size_px));
+        scaled.ascent()
+    }
+
+    pub fn kern(&self, prev: char, next: char) -> f32 {
+        let scaled = self.font.as_scaled(PxScale::from(self.size_px));
+        scaled.kern(scaled.glyph_id(prev), scaled.glyph_id(next))
+    }
+
+    pub fn h_advance(&self, ch: char) -> f32 {
+        let scaled = self.font.as_scaled(PxScale::from(self.size_px));
+        scaled.h_advance(scaled.glyph_id(ch))
+    }
+
     /// Measures the advance width and line height of a UTF-8 string (supports kerning).
     pub fn measure_text(&self, text: &str) -> (f32, f32) {
         let scaled = self.font.as_scaled(PxScale::from(self.size_px));
@@ -80,15 +95,59 @@ impl PyronFont {
         });
         Some((w, h, buf))
     }
+    /// Rasterizes a Unicode character with positioning metrics for baseline-aligned rendering.
+    pub fn rasterize_glyph_with_metrics(&self, ch: char) -> Option<(GlyphMetrics, Vec<u8>)> {
+        let scaled = self.font.as_scaled(PxScale::from(self.size_px));
+        let gid = scaled.glyph_id(ch);
+        let glyph = scaled.scaled_glyph(ch);
+        let advance = scaled.h_advance(gid);
+        let outlined = self.font.outline_glyph(glyph)?;
+        let bounds = outlined.px_bounds();
+        let w = bounds.width().ceil().max(0.0) as u32;
+        let h = bounds.height().ceil().max(0.0) as u32;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; (w * h) as usize];
+        outlined.draw(|x, y, cov| {
+            let idx = (y * w + x) as usize;
+            if idx < buf.len() {
+                buf[idx] = (cov.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        });
+        Some((
+            GlyphMetrics {
+                offset_x: bounds.min.x,
+                offset_y: bounds.min.y,
+                width: w,
+                height: h,
+                advance,
+            },
+            buf,
+        ))
+    }
+}
+
+/// Positioning metrics for a rasterized glyph relative to the pen baseline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlyphMetrics {
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub width: u32,
+    pub height: u32,
+    pub advance: f32,
 }
 
 /// Simple shelf-packed grayscale font atlas with glyph caching.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AtlasRegion {
     pub x: u32,
     pub y: u32,
     pub width: u32,
     pub height: u32,
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub advance: f32,
 }
 
 pub struct FontAtlas {
@@ -118,7 +177,9 @@ impl FontAtlas {
         if let Some(&region) = self.cache.get(&ch) {
             return Some(region);
         }
-        let (gw, gh, data) = font.rasterize_glyph(ch)?;
+        let (metrics, data) = font.rasterize_glyph_with_metrics(ch)?;
+        let gw = metrics.width;
+        let gh = metrics.height;
         if self.cursor_x + gw + 1 > self.width {
             self.cursor_x = 1;
             self.cursor_y += self.row_height + 1;
@@ -138,11 +199,22 @@ impl FontAtlas {
             y: self.cursor_y,
             width: gw,
             height: gh,
+            offset_x: metrics.offset_x,
+            offset_y: metrics.offset_y,
+            advance: metrics.advance,
         };
         self.cursor_x += gw + 1;
         self.row_height = self.row_height.max(gh);
         self.cache.insert(ch, region);
         Some(region)
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
     }
 
     pub fn glyph_count(&self) -> usize {
@@ -151,6 +223,15 @@ impl FontAtlas {
 
     pub fn pixels(&self) -> &[u8] {
         &self.pixels
+    }
+
+    /// Converts grayscale alpha coverage pixels into RGBA8 white `(255, 255, 255, a)` for GPU upload.
+    pub fn to_rgba8(&self) -> Vec<u8> {
+        let mut rgba = Vec::with_capacity(self.pixels.len() * 4);
+        for &a in &self.pixels {
+            rgba.extend_from_slice(&[255, 255, 255, a]);
+        }
+        rgba
     }
 }
 

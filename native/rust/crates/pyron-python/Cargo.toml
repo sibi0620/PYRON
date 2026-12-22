@@ -23,6 +23,7 @@ pyron-physics.workspace = true
 pyron-audio.workspace = true
 pyron-animation.workspace = true
 pyron-assets.workspace = true
+pyron-font.workspace = true
 pyron-gltf.workspace = true
 pyron-ui.workspace = true
 pyron-network.workspace = true

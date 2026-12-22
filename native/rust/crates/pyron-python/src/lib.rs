@@ -2516,9 +2516,55 @@ fn load_model_info<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyDi
     Ok(dict)
 }
 
+struct ActiveGpuFont {
+    font: pyron_font::PyronFont,
+    atlas: pyron_font::FontAtlas,
+    text_vert: Vec<u8>,
+    text_frag: Vec<u8>,
+    atlas_uploaded: bool,
+}
+
 thread_local! {
     static EASY_WINDOW: std::cell::RefCell<Option<pyron_vulkan::InteractiveWindow2D>> =
         const { std::cell::RefCell::new(None) };
+    static ACTIVE_FONT: std::cell::RefCell<Option<ActiveGpuFont>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Loads a TTF/OTF font for anti-aliased UTF-8 GPU text rendering (English, Tamil, CJK, etc.).
+#[pyfunction]
+#[pyo3(signature = (path, size_px = 28.0))]
+fn load_font(path: &str, size_px: f32) -> PyResult<()> {
+    let font = pyron_font::PyronFont::from_file(path, size_px).map_err(map_err)?;
+    let text_vert = std::fs::read("shaders/compiled/text.vert.spv")
+        .map_err(|e| InvalidArgumentError::new_err(format!("failed to read text.vert.spv: {e}")))?;
+    let text_frag = std::fs::read("shaders/compiled/text.frag.spv")
+        .map_err(|e| InvalidArgumentError::new_err(format!("failed to read text.frag.spv: {e}")))?;
+    let log_on = std::env::var("PYRON_LOG_LEVEL")
+        .ok()
+        .and_then(|s| s.parse::<i32>().ok())
+        .map_or(true, |lvl| lvl <= 3);
+    if log_on {
+        println!("INFO: FONT: Loaded UTF-8 font '{path}' ({size_px:.1} px)");
+    }
+    ACTIVE_FONT.with(|cell| {
+        *cell.borrow_mut() = Some(ActiveGpuFont {
+            font,
+            atlas: pyron_font::FontAtlas::new(1024, 1024),
+            text_vert,
+            text_frag,
+            atlas_uploaded: false,
+        });
+    });
+    Ok(())
+}
+
+/// Clears the loaded TTF/OTF font so `write_text` falls back to the built-in 5x7 ASCII font.
+#[pyfunction]
+fn unload_font() {
+    ACTIVE_FONT.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
 }
 
 /// Converts a color tuple `(r, g, b[, a])` — either `0..255` ints (like `pyron.RED`)
@@ -2661,19 +2707,109 @@ fn fill_rect(x: f32, y: f32, w: f32, h: f32, color: &Bound<'_, PyAny>) -> PyResu
 }
 
 #[pyfunction]
-fn write_text(text: &str, x: f32, y: f32, size: f32, color: &Bound<'_, PyAny>) -> PyResult<()> {
-    let c = extract_color_rgba(color)?;
-    EASY_WINDOW.with(|cell| {
-        if let Some(win) = cell.borrow_mut().as_mut() {
-            win.write_text(text, x, y, size, c);
+#[pyo3(signature = (text, x, y, size = 1.0, color = None))]
+fn write_text(
+    py: Python<'_>,
+    text: &str,
+    x: f32,
+    y: f32,
+    size: f32,
+    color: Option<&Bound<'_, PyAny>>,
+) -> PyResult<()> {
+    let c = match color {
+        Some(obj) => extract_color_rgba(obj)?,
+        None => [1.0, 1.0, 1.0, 1.0],
+    };
+    let used_ttf = ACTIVE_FONT.with(|fcell| -> PyResult<bool> {
+        let mut guard = fcell.borrow_mut();
+        let Some(active) = guard.as_mut() else {
+            return Ok(false);
+        };
+        let scale = if size > 0.0 {
+            size / active.font.size_px()
+        } else {
+            1.0
+        };
+        let aw = active.atlas.width() as f32;
+        let ah = active.atlas.height() as f32;
+        let baseline = y + active.font.ascent() * scale;
+        let before = active.atlas.glyph_count();
+
+        // Ensure all glyphs in `text` are rasterized and cached in the atlas.
+        for ch in text.chars() {
+            if !ch.is_whitespace() {
+                let _ = active.atlas.get_or_insert(&active.font, ch);
+            }
         }
-    });
+        let dirty = !active.atlas_uploaded || active.atlas.glyph_count() != before;
+        if dirty {
+            let rgba = active.atlas.to_rgba8();
+            let w = active.atlas.width();
+            let h = active.atlas.height();
+            EASY_WINDOW.with(|wcell| -> PyResult<()> {
+                if let Some(win) = wcell.borrow_mut().as_mut() {
+                    win.update_font_atlas(&active.text_vert, &active.text_frag, w, h, &rgba)
+                        .map_err(map_err)?;
+                }
+                Ok(())
+            })?;
+            active.atlas_uploaded = true;
+        }
+
+        let mut pen_x = x;
+        let mut prev: Option<char> = None;
+        EASY_WINDOW.with(|wcell| {
+            if let Some(win) = wcell.borrow_mut().as_mut() {
+                for ch in text.chars() {
+                    if let Some(p) = prev {
+                        pen_x += active.font.kern(p, ch) * scale;
+                    }
+                    if let Some(region) = active.atlas.get_or_insert(&active.font, ch) {
+                        let gx = pen_x + region.offset_x * scale;
+                        let gy = baseline + region.offset_y * scale;
+                        let gw = (region.width as f32) * scale;
+                        let gh = (region.height as f32) * scale;
+                        let u0 = (region.x as f32) / aw;
+                        let v0 = (region.y as f32) / ah;
+                        let u1 = ((region.x + region.width) as f32) / aw;
+                        let v1 = ((region.y + region.height) as f32) / ah;
+                        win.push_glyph(gx, gy, gw, gh, u0, v0, u1, v1, c);
+                        pen_x += region.advance * scale;
+                    } else {
+                        pen_x += active.font.h_advance(ch) * scale;
+                    }
+                    prev = Some(ch);
+                }
+            }
+        });
+        let _ = py;
+        Ok(true)
+    })?;
+
+    if !used_ttf {
+        EASY_WINDOW.with(|cell| {
+            if let Some(win) = cell.borrow_mut().as_mut() {
+                win.write_text(text, x, y, size, c);
+            }
+        });
+    }
     Ok(())
 }
 
 #[pyfunction]
 fn measure_text(text: &str, size: f32) -> f32 {
-    pyron_vulkan::builtin_font::measure_text_5x7(text, size.max(1.0))
+    ACTIVE_FONT.with(|fcell| {
+        if let Some(active) = fcell.borrow().as_ref() {
+            let scale = if size > 0.0 {
+                size / active.font.size_px()
+            } else {
+                1.0
+            };
+            active.font.measure_text(text).0 * scale
+        } else {
+            pyron_vulkan::builtin_font::measure_text_5x7(text, size.max(1.0))
+        }
+    })
 }
 
 #[pyfunction]
@@ -3093,6 +3229,8 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(begin_frame, m)?)?;
     m.add_function(wrap_pyfunction!(clear_screen, m)?)?;
     m.add_function(wrap_pyfunction!(fill_rect, m)?)?;
+    m.add_function(wrap_pyfunction!(load_font, m)?)?;
+    m.add_function(wrap_pyfunction!(unload_font, m)?)?;
     m.add_function(wrap_pyfunction!(write_text, m)?)?;
     m.add_function(wrap_pyfunction!(measure_text, m)?)?;
     m.add_function(wrap_pyfunction!(end_frame, m)?)?;

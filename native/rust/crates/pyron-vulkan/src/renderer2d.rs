@@ -20,6 +20,7 @@ use crate::instance::VulkanInstance;
 use crate::memory::MemoryTracker;
 use crate::surface::VulkanSurface;
 use crate::swapchain::VulkanSwapchain;
+use crate::text_pipeline::{GlyphInstance, TextPipeline};
 
 const MAX_FRAMES_IN_FLIGHT: usize = 2;
 const MAX_RECTS_PER_FRAME: usize = 8192;
@@ -252,6 +253,7 @@ struct Renderer2D {
     surface: VulkanSurface,
     instance: VulkanInstance,
     pipeline: QuadPipeline,
+    text_pipeline: Option<TextPipeline>,
     framebuffers: Vec<vk::Framebuffer>,
     instance_buffers: Vec<GpuBuffer>,
     mem_tracker: MemoryTracker,
@@ -393,6 +395,7 @@ impl Renderer2D {
             surface,
             instance,
             pipeline,
+            text_pipeline: None,
             framebuffers,
             instance_buffers,
             mem_tracker,
@@ -453,6 +456,48 @@ impl Renderer2D {
         clear: [f32; 4],
         rects: &[Rect2D],
     ) -> PyronResult<()> {
+        self.draw_rects_and_glyphs(window, clear, rects, &[])
+    }
+
+    fn init_or_update_font_atlas(
+        &mut self,
+        text_vert_spirv: &[u8],
+        text_frag_spirv: &[u8],
+        width: u32,
+        height: u32,
+        rgba8: &[u8],
+    ) -> PyronResult<()> {
+        if self.text_pipeline.is_none() {
+            let tp = TextPipeline::new(
+                &self.device,
+                self.pipeline.render_pass,
+                text_vert_spirv,
+                text_frag_spirv,
+                MAX_FRAMES_IN_FLIGHT,
+                &self.mem_tracker,
+            )?;
+            self.text_pipeline = Some(tp);
+        }
+        if let Some(tp) = &mut self.text_pipeline {
+            tp.update_atlas(
+                &self.instance,
+                &self.device,
+                width,
+                height,
+                rgba8,
+                &self.mem_tracker,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn draw_rects_and_glyphs(
+        &mut self,
+        window: &Window,
+        clear: [f32; 4],
+        rects: &[Rect2D],
+        glyphs: &[GlyphInstance],
+    ) -> PyronResult<()> {
         let size = window.inner_size();
         if size.width == 0 || size.height == 0 {
             return Ok(());
@@ -508,6 +553,13 @@ impl Renderer2D {
             };
             self.instance_buffers[frame].upload_bytes(&self.device, ib_bytes)?;
         }
+
+        let glyph_count = match &self.text_pipeline {
+            Some(tp) if tp.has_atlas() && !glyphs.is_empty() => {
+                tp.upload_glyphs(&self.device, frame, glyphs)?
+            }
+            _ => 0,
+        };
 
         let cmd = self.command_buffers[frame];
         let extent = self.swapchain.extent();
@@ -570,6 +622,11 @@ impl Renderer2D {
                 dev.cmd_bind_vertex_buffers(cmd, 0, &[self.instance_buffers[frame].handle()], &[0]);
                 dev.cmd_draw(cmd, QUAD_VERTEX_COUNT, rect_count as u32, 0, 0);
             }
+            if glyph_count > 0 {
+                if let Some(tp) = &self.text_pipeline {
+                    tp.record_draw(&self.device, cmd, extent, frame, glyph_count);
+                }
+            }
             dev.cmd_end_render_pass(cmd);
             dev.end_command_buffer(cmd)
                 .map_err(|e| PyronError::Internal(format!("end_command_buffer failed: {e}")))?;
@@ -620,6 +677,9 @@ impl Renderer2D {
         let dev = self.device.handle();
         unsafe {
             let _ = dev.device_wait_idle();
+            if let Some(mut tp) = self.text_pipeline.take() {
+                tp.destroy(&self.device, &self.mem_tracker);
+            }
             for ib in self.instance_buffers.drain(..) {
                 ib.destroy(&self.device, &self.mem_tracker);
             }
@@ -907,6 +967,7 @@ struct EasyWindowState {
     should_close: bool,
     clear_color: [f32; 4],
     pending_rects: Vec<Rect2D>,
+    pending_glyphs: Vec<GlyphInstance>,
     keys_down: HashSet<&'static str>,
     keys_pressed: HashSet<&'static str>,
     target_fps: u32,
@@ -1023,6 +1084,7 @@ impl InteractiveWindow2D {
             should_close: false,
             clear_color: [0.0, 0.0, 0.0, 1.0],
             pending_rects: Vec::with_capacity(MAX_RECTS_PER_FRAME),
+            pending_glyphs: Vec::with_capacity(1024),
             keys_down: HashSet::new(),
             keys_pressed: HashSet::new(),
             target_fps: 0,
@@ -1064,6 +1126,7 @@ impl InteractiveWindow2D {
         self.state.last_frame = now;
         self.state.frame_start = now;
         self.state.pending_rects.clear();
+        self.state.pending_glyphs.clear();
     }
 
     pub fn clear_screen(&mut self, color: [f32; 4]) {
@@ -1101,9 +1164,56 @@ impl InteractiveWindow2D {
         }
     }
 
+    /// Uploads a UTF-8 font atlas RGBA8 texture to the Vulkan GPU.
+    pub fn update_font_atlas(
+        &mut self,
+        text_vert_spirv: &[u8],
+        text_frag_spirv: &[u8],
+        width: u32,
+        height: u32,
+        rgba8: &[u8],
+    ) -> PyronResult<()> {
+        if let Some(renderer) = &mut self.state.renderer {
+            renderer.init_or_update_font_atlas(
+                text_vert_spirv,
+                text_frag_spirv,
+                width,
+                height,
+                rgba8,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Queues one textured UTF-8 glyph instance for the current frame.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_glyph(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        u0: f32,
+        v0: f32,
+        u1: f32,
+        v1: f32,
+        color: [f32; 4],
+    ) {
+        self.state.pending_glyphs.push(GlyphInstance {
+            rect: [x, y, w, h],
+            uv: [u0, v0, u1, v1],
+            color,
+        });
+    }
+
     pub fn end_frame(&mut self) -> PyronResult<()> {
         if let (Some(window), Some(renderer)) = (&self.state.window, &mut self.state.renderer) {
-            renderer.draw_rects(window, self.state.clear_color, &self.state.pending_rects)?;
+            renderer.draw_rects_and_glyphs(
+                window,
+                self.state.clear_color,
+                &self.state.pending_rects,
+                &self.state.pending_glyphs,
+            )?;
         }
         self.state.keys_pressed.clear();
 

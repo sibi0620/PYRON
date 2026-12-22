@@ -12,6 +12,7 @@ pub mod renderer3d;
 pub mod shader;
 pub mod surface;
 pub mod swapchain;
+pub mod text_pipeline;
 pub mod texture;
 
 pub use buffer::{BufferUsage, DeferredDeletionQueue, GpuBuffer};
@@ -27,6 +28,7 @@ pub use renderer3d::{
 pub use shader::{validate_spirv_bytes, SPIRV_MAGIC};
 pub use surface::VulkanSurface;
 pub use swapchain::VulkanSwapchain;
+pub use text_pipeline::{GlyphInstance, TextPipeline};
 pub use texture::{probe_vulkan_texture, GpuTexture, TextureProbeResult};
 
 use pyron_core::PyronResult;

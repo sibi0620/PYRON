@@ -126,6 +126,7 @@ from pyron.native.loader import (
     is_shutdown,
     key_down,
     key_pressed,
+    load_font,
     load_image_info,
     load_model_info,
     measure_text,
@@ -143,6 +144,7 @@ from pyron.native.loader import (
     sum_f32_buffer,
     transform_points_2d,
     transform_points_2d_buffer,
+    unload_font,
     window_should_close,
     write_text,
 )
@@ -157,7 +159,7 @@ from pyron.scene import Scene, SceneManager
 from pyron.ui import UI
 from pyron.window import Window
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 check_version_compatibility(__version__)
 
@@ -273,6 +275,7 @@ __all__ = [
     "is_key_released",
     "key_down",
     "key_pressed",
+    "load_font",
     "load_image_info",
     "load_model_info",
     "log",
@@ -307,6 +310,7 @@ __all__ = [
     "trace_log",
     "transform_points_2d",
     "transform_points_2d_buffer",
+    "unload_font",
     "window_should_close",
     "write_text",
 ]

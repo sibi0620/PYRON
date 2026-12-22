@@ -38,7 +38,9 @@ This roadmap tracks PYRON's incremental implementation strictly against real, ve
 | **H** | Audio Engine (`cpal` integration in `pyron-audio`) | **Complete** (committing) |
 | **I** | Input & UI Integration (`pyron.input_context.InputRouter`) | **Complete** (committing) |
 | **J** | Advanced Game Systems (`pyron.systems`: timers, particles, JSON scenes) | **Complete** (committing) |
-| **K** | Developer UI & Debug Tools (`pyron.debug.dev_ui` on `pyron.UI`) | **Complete** (committing) |
+| **K** | Developer UI & Debug Tools (`pyron.debug.dev_ui` on `pyron.UI`) | **Complete** (committed `289c342`) |
+| **MP-1** | v0.2.0 — Two-Player & Four-Player Offline Local Multiplayer (`LocalSession`, `Player`, split-screen) | **Complete** (committing) |
+| **MP-2** | LAN Host/Client Networking & Discovery (`pyron-network`) | Next |
 
 ---
 

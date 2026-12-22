@@ -3,7 +3,7 @@
 High-performance Python game development framework powered by Rust and Vulkan.
 """
 
-from pyron import animation, errors, graphics
+from pyron import animation, errors, graphics, multiplayer
 from pyron.animation import KeyframeTrack, SpriteAnimation
 from pyron.app import App
 from pyron.audio import AudioMixer
@@ -72,6 +72,7 @@ from pyron.input import (
     is_mouse_button_pressed,
     is_mouse_button_released,
 )
+from pyron.multiplayer import LocalSession, Player
 from pyron.native.loader import (
     Entity,
     FrameStep,
@@ -104,7 +105,7 @@ from pyron.scene import Scene, SceneManager
 from pyron.ui import UI
 from pyron.window import Window
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 check_version_compatibility(__version__)
 
@@ -145,6 +146,7 @@ __all__ = [
     "Entity",
     "FrameStep",
     "KeyframeTrack",
+    "LocalSession",
     "Mesh3D",
     "NativeAudioMixer",
     "NativeCamera2D",
@@ -157,6 +159,7 @@ __all__ = [
     "NativeWindow",
     "NativeWorld",
     "PhysicsWorld3D",
+    "Player",
     "ResourceHandle",
     "ResourceRegistry",
     "Scene",
@@ -198,6 +201,7 @@ __all__ = [
     "is_mouse_button_pressed",
     "is_mouse_button_released",
     "is_shutdown",
+    "multiplayer",
     "native_abi_version",
     "native_version",
     "probe_vulkan",

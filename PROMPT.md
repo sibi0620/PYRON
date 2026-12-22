@@ -1095,3 +1095,982 @@ Rust performance.
 C++ interoperability.
 Vulkan graphics.
 Complete game development capabilities.
+
+# PYRON — Multiplayer, Networking & Advanced Engine Upgrade
+
+You are the principal engine architect and senior systems programmer responsible for expanding PYRON into a production-oriented, Python-first 2D and 3D game engine.
+
+## 1. Project identity
+
+**Name:** PYRON  
+**Tagline:** Create Worlds. Simply.
+
+PYRON is a high-performance game development framework with:
+- Python 3.11+ public API.
+- Rust-first native engine architecture.
+- Optional C++20 modules only when technically justified.
+- Vulkan 1.3+ graphics backend.
+- GLSL shaders compiled to SPIR-V.
+- PyO3 and Maturin for Python bindings.
+- winit and ash for windowing and Vulkan.
+- Rapier for physics.
+- cpal or an appropriate maintained backend for audio.
+
+The goal of this upgrade is to add a complete multiplayer architecture while expanding the engine's gameplay, simulation, input and developer tooling systems.
+
+**Critical requirement:** Support three gameplay configurations:
+
+1. Local offline multiplayer on one computer.
+2. LAN multiplayer between computers on a local network.
+3. Online multiplayer over the internet.
+
+These must share a coherent gameplay and session API wherever practical.
+
+---
+
+# 2. Architecture principles
+
+Follow these rules:
+
+- Rust handles performance-critical systems.
+- Python handles game logic, configuration and scripting.
+- C++ is optional, not mandatory.
+- Avoid unnecessary duplication between languages.
+- Minimize Python/native boundary crossings.
+- Batch operations and release the GIL during safe native operations.
+- Never expose raw native pointers in the beginner-facing API.
+- Networking must not block the rendering or main game loop.
+- Avoid unnecessary memory allocation in high-frequency networking and audio paths.
+- Use clear ownership, resource lifetimes and thread-safety guarantees.
+- Use fixed-timestep simulation where required.
+- Use asynchronous loading and background processing where appropriate.
+- Never claim a subsystem is complete without working tests and examples.
+
+Do not rewrite existing functioning systems unnecessarily.
+
+---
+
+# 3. Multiplayer system — highest priority
+
+Create a complete multiplayer framework.
+
+## A. Local offline multiplayer
+
+Support multiple players on one computer without requiring network sockets, internet access or a server.
+
+Features:
+- Multiple local player instances.
+- Player joining and leaving.
+- Keyboard and mouse assignment.
+- Multiple gamepad/controller support.
+- Independent input mappings per player.
+- Player-specific actions and states.
+- Player identification and player slots.
+- Player spawning and despawning.
+- Split-screen camera support.
+- Shared-screen camera support.
+- Configurable screen layouts.
+- Player-specific HUD/UI.
+- Local co-op gameplay.
+- Local versus gameplay.
+- Local multiplayer session management.
+
+Support:
+- Two-player split screen.
+- Four-player split screen.
+- Horizontal and vertical splits.
+- Four-quadrant layouts.
+- Shared camera following multiple players.
+- Configurable viewport per player.
+
+Do not assume that every player needs a separate keyboard. Support mixed keyboard/controller configurations.
+
+Example API:
+
+```python
+import pyron
+
+game = pyron.App("PYRON Local Multiplayer", 1280, 720)
+
+session = pyron.LocalSession(max_players=4)
+
+@session.on_player_join
+def player_joined(player):
+    print("Player joined:", player.id)
+
+@session.on_player_leave
+def player_left(player):
+    print("Player left:", player.id)
+
+@game.update
+def update(dt):
+    for player in session.players:
+        movement = player.input.get_vector(
+            "move_left",
+            "move_right",
+            "move_up",
+            "move_down"
+        )
+
+        player.character.move(movement, dt)
+
+game.run()
+```
+
+The API is illustrative. Validate the actual API design before stabilizing it.
+
+## B. LAN multiplayer
+
+Implement multiplayer over local Wi-Fi and Ethernet.
+
+Features:
+- Host a local multiplayer session.
+- Join a session using IP and port.
+- Automatic LAN server discovery.
+- Broadcast discovery packets.
+- Server advertisements.
+- Session names.
+- Player counts.
+- Maximum player limits.
+- Join requests.
+- Password-protected sessions.
+- Player identity.
+- Connection status.
+- Disconnect and reconnect.
+- Host migration architecture where practical.
+- Ping and latency monitoring.
+- Connection timeout handling.
+- Network error reporting.
+
+Example:
+
+```python
+import pyron
+
+game = pyron.App("PYRON LAN Game")
+
+session = pyron.NetworkSession()
+
+server = session.host(
+    port=7777,
+    max_players=8
+)
+
+@session.on_player_join
+def on_join(player):
+    print(player.name, "joined")
+
+@session.on_player_leave
+def on_leave(player):
+    print(player.name, "left")
+
+game.run()
+```
+
+Client:
+
+```python
+import pyron
+
+game = pyron.App("PYRON LAN Client")
+
+session = pyron.NetworkSession()
+
+session.join(
+    address="192.168.1.10",
+    port=7777,
+    player_name="Player 2"
+)
+
+game.run()
+```
+
+Create a separate server browser example.
+
+## C. Online multiplayer
+
+Design the architecture to support internet multiplayer.
+
+Features:
+- Dedicated server mode.
+- Client/server architecture.
+- Secure connection establishment.
+- Connection authentication.
+- Player identity and permissions.
+- Server-side player limits.
+- Reconnection.
+- Session management.
+- Server discovery through an optional backend.
+- Matchmaking integration points.
+- NAT traversal and relay integration points.
+- Server browser integration.
+- Region and latency information.
+- Server configuration.
+- Graceful shutdown.
+- Server logs and diagnostics.
+
+Do not require an external account or cloud service to use PYRON's core networking.
+
+Online matchmaking and cloud services should be optional integrations.
+
+Do not implement a fragile custom authentication or encryption system. Use established, maintained cryptographic and networking implementations.
+
+---
+
+# 4. Networking architecture
+
+Build networking as a native Rust subsystem.
+
+Suggested Rust crate:
+
+`native/rust/crates/pyron-network/`
+
+Suggested modules:
+
+```text
+pyron-network/
+├── src/
+│   ├── lib.rs
+│   ├── transport/
+│   ├── protocol/
+│   ├── connection/
+│   ├── session/
+│   ├── discovery/
+│   ├── client/
+│   ├── server/
+│   ├── replication/
+│   ├── synchronization/
+│   ├── prediction/
+│   ├── interpolation/
+│   ├── rollback/
+│   ├── serialization/
+│   ├── security/
+│   ├── bandwidth/
+│   ├── metrics/
+│   └── error.rs
+└── tests/
+```
+
+This is a proposed organization, not a requirement to create empty modules.
+
+## Transport selection
+
+Evaluate maintained options such as:
+
+- ENet-compatible reliable UDP.
+- A suitable Rust ENet implementation.
+- netcode.io-compatible secure UDP.
+- Other maintained game networking transports if they provide a clear technical advantage.
+
+Official references:
+- ENet Rust bindings: https://docs.rs/enet/
+- Rusty ENet: https://docs.rs/rusty_enet/
+- Netcode: https://docs.rs/netcode-official/
+
+Before choosing:
+1. Inspect maintenance activity.
+2. Check license compatibility.
+3. Check platform support.
+4. Check security history.
+5. Check interoperability.
+6. Benchmark performance.
+7. Check whether the library is suitable for PyO3 integration.
+
+Do not select a dependency just because it is popular.
+
+Prefer a transport abstraction so PYRON can change its underlying transport without changing the Python game API.
+
+## Packet delivery
+
+Support multiple delivery semantics:
+
+- Reliable ordered messages.
+- Reliable unordered messages where supported.
+- Unreliable messages.
+- Unreliable sequenced messages.
+- Independent communication channels.
+
+Examples:
+- Player movement: unreliable sequenced.
+- Chat: reliable ordered.
+- Match state changes: reliable.
+- Frequent snapshots: unreliable sequenced.
+- Inventory transactions: reliable.
+
+Use packet sequence numbers, acknowledgements, timeouts and congestion controls appropriate to the selected transport.
+
+Do not use TCP for every real-time gameplay message by default.
+
+## Serialization
+
+Implement an efficient, versioned binary serialization system.
+
+Requirements:
+- Compact packet representation.
+- Explicit protocol version.
+- Message type identifiers.
+- Bounds checking.
+- Validation of untrusted packet input.
+- Safe handling of malformed data.
+- Configurable size limits.
+- Efficient batch serialization.
+- Backward-compatibility strategy.
+
+Do not deserialize arbitrary untrusted data into unrestricted Python objects.
+
+Provide a Python-friendly message API without exposing raw packet buffers as the default interface.
+
+---
+
+# 5. Multiplayer gameplay synchronization
+
+Implement reusable game networking primitives.
+
+## Entity replication
+
+Support:
+- Network entity IDs.
+- Entity ownership.
+- Spawn messages.
+- Despawn messages.
+- Component replication.
+- Replication filters.
+- Network relevancy.
+- Interest management.
+- Visibility-based replication.
+- State snapshots.
+- Delta compression where beneficial.
+- Network authority.
+- Replication frequency controls.
+
+Example target:
+
+```python
+player = world.spawn(
+    pyron.NetworkIdentity(owner="server"),
+    pyron.Transform(),
+    pyron.NetworkTransform()
+)
+```
+
+## Authority models
+
+Support:
+- Server-authoritative simulation.
+- Client-owned entities with server validation.
+- Host-authoritative LAN games.
+- Shared local simulation for offline multiplayer.
+
+Default online gameplay should be server-authoritative.
+
+Never trust client-provided movement, inventory, damage, currency or score as authoritative.
+
+## Prediction and interpolation
+
+Implement:
+- Client-side prediction architecture.
+- Server reconciliation.
+- Snapshot interpolation.
+- Remote entity interpolation.
+- Configurable interpolation delay.
+- Fixed simulation ticks.
+- Input buffering.
+- Sequence-numbered inputs.
+- Prediction error metrics.
+
+## Rollback-ready architecture
+
+Design systems to allow future rollback networking.
+
+Consider:
+- Deterministic simulation requirements.
+- Input history.
+- State snapshots.
+- State restoration.
+- Replayable inputs.
+- Stable entity IDs.
+- Physics determinism limitations.
+
+Do not claim Rapier or arbitrary Python gameplay code is deterministic across platforms without proof.
+
+Rollback support should be introduced incrementally and documented with limitations.
+
+---
+
+# 6. ECS and game simulation integration
+
+Expand the existing ECS architecture to support networking.
+
+Features:
+- Network entity identity.
+- Replicated components.
+- Local-only components.
+- Server-only components.
+- Client-only components.
+- Ownership.
+- Authority.
+- Entity lifecycle synchronization.
+- System execution groups.
+- Fixed-timestep simulation.
+- Deterministic update ordering where required.
+
+Ensure offline multiplayer and network multiplayer can use the same gameplay systems.
+
+A local game should not need a fake network connection simply to support multiple local players.
+
+---
+
+# 7. Unified player and input system
+
+Create a unified player abstraction.
+
+Support:
+- Local player.
+- Remote player.
+- Server-controlled player.
+- Spectator.
+- Player controller.
+- Gamepad assignment.
+- Input action maps.
+- Input contexts.
+- Player-specific bindings.
+- Input buffering.
+- Input recording and replay.
+- Input synchronization.
+
+Example:
+
+```python
+player = pyron.Player.create(
+    name="Player 1",
+    controller=0
+)
+
+player.bind("jump", pyron.Key.SPACE)
+player.bind("attack", pyron.Mouse.LEFT)
+```
+
+Remote players should receive replicated state and should not be assigned local physical input devices.
+
+---
+
+# 8. Multiplayer physics
+
+Integrate Rapier with the networking architecture.
+
+Features:
+- 2D and 3D rigid bodies.
+- Networked rigid-body state.
+- Server-authoritative physics.
+- Collision synchronization.
+- Ownership rules.
+- Physics snapshots.
+- Interpolation.
+- Prediction architecture.
+- Server-side collision validation.
+- Character controllers.
+- Raycasts.
+- Joints and constraints.
+- Physics debug visualization.
+
+Do not continuously replicate every physics property if a more efficient state representation is possible.
+
+Use a fixed simulation timestep and clearly document synchronization limitations.
+
+---
+
+# 9. Multiplayer UI
+
+Integrate multiplayer functionality with PYRON's UI system.
+
+Build reusable widgets:
+
+- Host Game.
+- Join Game.
+- LAN Server Browser.
+- Player List.
+- Player Name Input.
+- Lobby.
+- Ready Button.
+- Connection Status.
+- Ping Indicator.
+- Network Error Dialog.
+- Reconnect Button.
+- Chat Window.
+- Server Browser.
+- Session Password Input.
+- Player Count.
+- Match Status.
+
+Example target:
+
+```python
+ui.begin()
+
+with ui.panel(width=500):
+    ui.label("Multiplayer")
+
+    if ui.button("Host LAN Game"):
+        multiplayer.host(port=7777)
+
+    if ui.button("Find LAN Games"):
+        multiplayer.discover()
+
+    for server in multiplayer.servers:
+        if ui.button(f"Join {server.name}"):
+            multiplayer.join(server)
+
+ui.end()
+```
+
+UI must correctly consume input before gameplay so a UI click does not accidentally trigger gameplay.
+
+---
+
+# 10. Chat and lobby system
+
+Implement optional multiplayer conveniences:
+
+- Lobby creation.
+- Lobby joining.
+- Lobby member list.
+- Ready states.
+- Player name and color.
+- Chat messages.
+- Host controls.
+- Session configuration.
+- Game-start event.
+- Player disconnect notifications.
+- Lobby state synchronization.
+
+Keep matchmaking and online lobby services independent from the basic LAN lobby implementation.
+
+---
+
+# 11. Multiplayer security
+
+Treat all network input as untrusted.
+
+Implement:
+- Packet validation.
+- Connection limits.
+- Message size limits.
+- Authentication hooks.
+- Replay protection where supported.
+- Secure transport integration.
+- Rate limiting.
+- Malformed packet handling.
+- Server-side gameplay validation.
+- Resource exhaustion protection.
+- Safe disconnect handling.
+
+Never expose private keys or server secrets to client-side Python scripts.
+
+Do not invent cryptographic primitives.
+
+Document the difference between transport encryption, authentication and gameplay authority.
+
+---
+
+# 12. Networking diagnostics
+
+Create a dedicated network profiler.
+
+Display:
+- Ping / RTT.
+- Jitter.
+- Packet loss.
+- Incoming bandwidth.
+- Outgoing bandwidth.
+- Packets per second.
+- Bytes per second.
+- Connection state.
+- Server tick rate.
+- Snapshot rate.
+- Interpolation delay.
+- Prediction corrections.
+- Reliable message queue.
+- Active players.
+- Replicated entities.
+
+Provide:
+
+```python
+stats = session.network_stats
+
+print(stats.ping)
+print(stats.packet_loss)
+print(stats.upload_rate)
+print(stats.download_rate)
+```
+
+Integrate diagnostics with PYRON's developer overlay.
+
+---
+
+# 13. Other recommended engine systems
+
+Use this upgrade to establish additional foundational game systems.
+
+## A. Save and serialization
+
+- Save game state.
+- Load game state.
+- Versioned save files.
+- Player profiles.
+- Configuration persistence.
+- Scene serialization.
+- Entity serialization.
+- Async save/load.
+- Safe error handling.
+
+## B. Replay and recording
+
+- Record local gameplay inputs.
+- Replay recorded sessions.
+- Store deterministic simulation inputs where possible.
+- Capture game events.
+- Debug desynchronization.
+- Export replay files.
+
+Do not promise deterministic replays for arbitrary Python gameplay until verified.
+
+## C. Localization
+
+- Translation files.
+- String identifiers.
+- Runtime language switching.
+- Unicode.
+- Font fallback.
+- UTF-8.
+- Right-to-left text architecture.
+- Pluralization.
+- Locale-aware formatting.
+
+Ensure Tamil text rendering and measurement work correctly through the font and UI systems.
+
+## D. Animation and character systems
+
+- Animation state machines.
+- Animation blending.
+- Skeletal animation.
+- 2D animation.
+- 3D animation.
+- Character controllers.
+- Root motion where supported.
+- Networked animation state.
+
+## E. Particles and effects
+
+- 2D and 3D particle systems.
+- GPU particles where justified.
+- Emitters.
+- Lifetimes.
+- Forces.
+- Collision options.
+- Networked effect events.
+
+Do not replicate every particle individually. Replicate suitable effect events and parameters.
+
+## F. Game services
+
+Create integration points for:
+- Achievements.
+- Leaderboards.
+- Player profiles.
+- Matchmaking.
+- Server lists.
+- Cloud saves.
+- Statistics.
+
+Keep third-party services optional.
+
+---
+
+# 14. Suggested repository additions
+
+Integrate these into the existing repository instead of duplicating existing modules.
+
+```text
+native/rust/crates/
+├── pyron-network/
+├── pyron-netcode/
+├── pyron-replication/
+├── pyron-session/
+├── pyron-replay/
+├── pyron-serialization/
+└── pyron-save/
+
+python/src/pyron/
+├── multiplayer/
+│   ├── __init__.py
+│   ├── local.py
+│   ├── network.py
+│   ├── session.py
+│   ├── player.py
+│   ├── lobby.py
+│   ├── discovery.py
+│   ├── replication.py
+│   ├── chat.py
+│   └── stats.py
+├── replay/
+├── save/
+├── localization/
+└── services/
+
+examples/
+├── multiplayer/
+│   ├── local_two_player.py
+│   ├── local_four_player.py
+│   ├── split_screen.py
+│   ├── shared_camera.py
+│   ├── lan_host.py
+│   ├── lan_client.py
+│   ├── lan_discovery.py
+│   ├── online_client.py
+│   ├── dedicated_server.py
+│   ├── lobby.py
+│   ├── chat.py
+│   └── network_debug.py
+
+tests/
+├── multiplayer/
+├── networking/
+├── replication/
+├── synchronization/
+├── serialization/
+├── security/
+├── replay/
+└── integration/
+```
+
+Only create modules when implementing them.
+
+---
+
+# 15. Required demonstration projects
+
+Build complete runnable examples, not just API stubs.
+
+### Demo 1: Local two-player game
+- Two players.
+- One keyboard and one gamepad.
+- Separate controls.
+- Shared-screen camera.
+- No network connection.
+
+### Demo 2: Four-player split-screen
+- Four independent players.
+- Four viewports.
+- Independent cameras.
+- Controller assignment.
+- Player-specific UI.
+
+### Demo 3: LAN multiplayer
+- One computer hosts.
+- Another computer joins.
+- Players move in a shared world.
+- Player positions synchronize.
+- Disconnect handling works.
+
+### Demo 4: LAN discovery
+- Automatically discover local servers.
+- Display available sessions.
+- Join selected server.
+- Handle failed connections.
+
+### Demo 5: Dedicated server
+- Run server without a graphics window.
+- Connect multiple clients.
+- Server controls authoritative simulation.
+- Clients receive snapshots.
+
+### Demo 6: Networked physics
+- Multiple players.
+- Rigid bodies and collision.
+- Server-authoritative physics.
+- Remote interpolation.
+
+### Demo 7: Multiplayer lobby
+- Player list.
+- Ready status.
+- Chat.
+- Host controls.
+- Start game.
+
+---
+
+# 16. Testing and benchmarking
+
+Create tests for:
+
+- Multiple local players.
+- Controller assignment.
+- Split-screen rendering.
+- LAN host and client.
+- LAN discovery.
+- Connection failure.
+- Connection timeout.
+- Disconnect and reconnect.
+- Packet loss.
+- Packet reordering.
+- High latency.
+- Jitter.
+- Malformed packets.
+- Serialization limits.
+- Authentication failures.
+- Entity spawning and despawning.
+- Replication correctness.
+- Prediction correction.
+- Server shutdown.
+- Client shutdown.
+- Dedicated server operation.
+
+Build a network simulation test harness that can introduce configurable latency, packet loss, jitter, duplication and reordering.
+
+Benchmark:
+- CPU time per network tick.
+- Memory per connection.
+- Bandwidth per player.
+- Replication cost.
+- Packet processing throughput.
+- Python/native boundary overhead.
+
+Do not use localhost-only tests as proof that LAN or internet multiplayer works.
+
+---
+
+# 17. Development order
+
+Implement in this order:
+
+1. Inspect current repository and architecture.
+2. Identify existing player, input, ECS, physics and UI implementations.
+3. Implement unified player identity and local-player management.
+4. Implement local two-player offline multiplayer.
+5. Implement gamepad assignment and multiple controllers.
+6. Implement split-screen and shared-camera support.
+7. Design transport abstraction and select a maintained networking backend.
+8. Implement basic LAN host/client communication.
+9. Implement LAN discovery and server browser.
+10. Implement sessions and player lifecycle.
+11. Implement message serialization and validation.
+12. Implement ECS entity replication.
+13. Implement server authority and snapshots.
+14. Implement interpolation and prediction foundations.
+15. Integrate Rapier networking.
+16. Implement dedicated server mode.
+17. Add security and networking diagnostics.
+18. Implement lobby, chat and UI integration.
+19. Add replay, save and localization systems.
+20. Benchmark, test, document and package.
+
+Do not skip the local multiplayer milestones to jump straight into online multiplayer.
+
+---
+
+# 18. Python API quality
+
+Keep the API simple enough for beginners.
+
+Target example:
+
+```python
+import pyron
+
+game = pyron.App(
+    title="PYRON Multiplayer",
+    width=1280,
+    height=720
+)
+
+session = pyron.multiplayer.local(
+    max_players=2
+)
+
+player1 = session.add_player(
+    name="Player 1",
+    controller="keyboard"
+)
+
+player2 = session.add_player(
+    name="Player 2",
+    controller=0
+)
+
+@game.update
+def update(dt):
+    for player in session.players:
+        player.update(dt)
+
+@game.draw
+def draw():
+    for player in session.players:
+        player.draw()
+
+game.run()
+```
+
+This is a design target, not an instruction to copy an unverified API.
+
+Keep advanced features discoverable without making the beginner API complicated.
+
+---
+
+# 19. Coding agent execution rules
+
+Before writing code:
+
+1. Inspect the repository.
+2. Read its existing architecture and documentation.
+3. Identify completed and incomplete systems.
+4. Check existing dependency versions and licenses.
+5. Identify architectural conflicts.
+6. Produce a concise implementation plan.
+7. Explain any necessary architecture changes.
+
+For every milestone:
+
+1. Implement working native functionality.
+2. Add Python bindings.
+3. Add unit tests.
+4. Add integration tests.
+5. Run the relevant example.
+6. Benchmark when performance matters.
+7. Update documentation.
+8. Update the roadmap.
+9. Report actual results and known limitations.
+
+Do not:
+- Generate hundreds of empty files.
+- Add fake or placeholder networking implementations.
+- Use blocking network calls in the render loop.
+- Claim online multiplayer works after only testing localhost.
+- Trust client-side game state.
+- Implement cryptography from scratch.
+- Rewrite the existing renderer unnecessarily.
+- Break the existing 2D or 3D APIs.
+
+## First execution task
+
+Start by auditing the current PYRON repository.
+
+Determine:
+- Whether player identity already exists.
+- Whether the input system supports multiple controllers.
+- Whether ECS supports entity ownership.
+- Whether split-screen rendering is possible.
+- Whether fixed-timestep simulation exists.
+- Whether Rapier is integrated.
+- Whether networking dependencies already exist.
+- Whether the Python bindings can safely expose asynchronous session operations.
+
+Then implement **Milestone 1: two-player offline multiplayer**.
+
+The first successful demonstration must show two independently controlled characters in the same running game, with separate player inputs and no network connection.
+
+After that works, implement four-player support, then LAN host/client networking.
+
+Do not proceed to the next major milestone without reporting the completed work and waiting for approval.
+
+**Final objective:** PYRON should let a beginner create a local co-op game with a few Python lines, while advanced developers can build LAN and online multiplayer games using native high-performance networking systems.

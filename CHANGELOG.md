@@ -4,6 +4,14 @@ All notable changes to PYRON will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project intends to adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-22
+
+### Added
+- **Multiplayer Milestone 1 — Local Offline Multiplayer:**
+  - Added `python/src/pyron/multiplayer/` (`Player`, `PlayerInput` with independent per-player `NativeInput`, `LocalSession` with join/leave callbacks, 1/2/4-player split-screen viewport layout, and shared-camera midpoint).
+  - Added `tests/python/test_multiplayer_local.py` and `examples/multiplayer/local_two_player.py`.
+- **Version bumped** from `0.1.0` to `0.2.0` in `Cargo.toml`, `pyproject.toml`, and `python/src/pyron/__init__.py`.
+
 ## [Unreleased]
 
 ### Added

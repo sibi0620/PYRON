@@ -30,8 +30,15 @@ This roadmap tracks PYRON's incremental implementation strictly against real, ve
 | **17** | Packaging & Release (`dist/pyron-0.1.0-cp313-cp313-win_amd64.whl`) | **Complete** |
 | **A** | Windowed Vulkan Presentation (`winit` + `ash` live triangle) | **Complete** (committed `d0199f8`) |
 | **B** | Renderer Foundation Expansion (`FrameScheduler`, `RenderResourceManager`, `PipelineCache`) | **Complete** (committed `21356af`) |
-| **C** | Complete UI System (`pyron-ui` + `pyron.UI`) | **Complete** (committed) |
-| **D** | Font & Text Rendering Engine (`pyron-font`) | Next |
+| **C** | Complete UI System (`pyron-ui` + `pyron.UI`) | **Complete** (committed `276a364`) |
+| **D** | Font & Text Rendering Engine (`pyron-font` via `ab_glyph`) | **Complete** (committed `95fe5bb`) |
+| **E** | Image & Asset System (`pyron-assets` via `image`) | **Complete** (committed `f9c503e`) |
+| **F** | glTF & 3D Model System (`pyron-gltf` via `gltf`) | **Complete** (committed `974ac03`) |
+| **G** | Physics Engine (`rapier3d` integration in `pyron-physics`) | **Complete** (committing) |
+| **H** | Audio Engine (`cpal` integration in `pyron-audio`) | **Complete** (committing) |
+| **I** | Input & UI Integration (`pyron.input_context.InputRouter`) | **Complete** (committing) |
+| **J** | Advanced Game Systems (`pyron.systems`: timers, particles, JSON scenes) | **Complete** (committing) |
+| **K** | Developer UI & Debug Tools (`pyron.debug.dev_ui` on `pyron.UI`) | **Complete** (committing) |
 
 ---
 

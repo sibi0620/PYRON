@@ -7,6 +7,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **Milestones D–K (Advanced Engine Expansion):**
+  - **Milestone D:** `pyron-font` (`ab_glyph` TTF/OTF loading, Unicode measurement with kerning, grayscale glyph rasterization, shelf-packed `FontAtlas`), `docs/graphics/fonts.md`.
+  - **Milestone E:** `pyron-assets` (`image` PNG/JPEG/BMP/TGA/WebP/HDR decoding, cached `AssetManager`, byte-budget tracking).
+  - **Milestone F:** `pyron-gltf` (`gltf 1.4` `.gltf`/`.glb` mesh, material, node, and animation loading).
+  - **Milestone G:** Integrated `rapier3d 0.23` simulation into `pyron-physics`.
+  - **Milestone H:** Integrated `cpal 0.15` host audio device backend into `pyron-audio`.
+  - **Milestone I:** Added `python/src/pyron/input_context.py` (`InputRouter`, `PointerEvent`) giving UI input priority over gameplay.
+  - **Milestone J:** Added `python/src/pyron/systems.py` (`Timer`, `ParticleSystem2D`, `save_scene_json`, `load_scene_json`).
+  - **Milestone K:** Added `python/src/pyron/debug/dev_ui.py` (`render_dev_overlay_ui`) built on `pyron.UI`.
 - **Milestone C — Complete UI System:**
   - `pyron-ui`: Added `style.rs` (`UiTheme` dark/light), `layout.rs` (`UiRect`, `LayoutDirection`, `LayoutContainer`), and `UiContext` (immediate-mode `begin`/`end`, `push_panel`/`pop_panel`, `label`, `button`, `checkbox`, `slider`, `want_capture_mouse`, draw command list).
   - `pyron-python` & Python API: Exposed `NativeUiContext` and `pyron.UI`, added `tests/python/test_ui.py`, `examples/ui/ui_demo.py`, and `docs/ui/overview.md`.

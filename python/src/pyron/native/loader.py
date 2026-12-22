@@ -143,6 +143,9 @@ def transform_points_2d(
     return _native.transform_points_2d(pts, offset, scale)  # type: ignore[no-any-return]
 
 
+transform_points_2d_buffer = _native.transform_points_2d_buffer
+
+
 def sum_f32_buffer(buffer: Any) -> float:
     """Sum any Python buffer-protocol object containing float32 values natively."""
     return float(_native.sum_f32_buffer(buffer))

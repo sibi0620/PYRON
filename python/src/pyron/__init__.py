@@ -100,6 +100,7 @@ from pyron.native.loader import (
     shutdown,
     sum_f32_buffer,
     transform_points_2d,
+    transform_points_2d_buffer,
 )
 from pyron.physics import (
     PhysicsWorld3D,
@@ -220,4 +221,5 @@ __all__ = [
     "shutdown",
     "sum_f32_buffer",
     "transform_points_2d",
+    "transform_points_2d_buffer",
 ]

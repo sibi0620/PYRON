@@ -23,17 +23,10 @@ use crate::swapchain::VulkanSwapchain;
 
 const MAX_FRAMES_IN_FLIGHT: usize = 2;
 const MAX_RECTS_PER_FRAME: usize = 8192;
-const VERTS_PER_RECT: usize = 6;
+const QUAD_VERTEX_COUNT: u32 = 6;
 
-/// Interleaved 2D colored vertex matching `shaders/2d/quad.vert`.
+/// Per-instance 2D rectangle matching `shaders/2d/quad.vert` (32 bytes, 4.5x smaller than 6 vertices).
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct Vertex2D {
-    pub pos: [f32; 2],
-    pub color: [f32; 4],
-}
-
-/// Immediate 2D rectangle submitted by Python/Rust each frame.
 #[derive(Debug, Clone, Copy)]
 pub struct Rect2D {
     pub x: f32,
@@ -134,20 +127,20 @@ impl QuadPipeline {
 
         let binding_desc = [vk::VertexInputBindingDescription::default()
             .binding(0)
-            .stride(std::mem::size_of::<Vertex2D>() as u32)
-            .input_rate(vk::VertexInputRate::VERTEX)];
+            .stride(std::mem::size_of::<Rect2D>() as u32)
+            .input_rate(vk::VertexInputRate::INSTANCE)];
 
         let attr_desc = [
             vk::VertexInputAttributeDescription::default()
                 .binding(0)
                 .location(0)
-                .format(vk::Format::R32G32_SFLOAT)
+                .format(vk::Format::R32G32B32A32_SFLOAT)
                 .offset(0),
             vk::VertexInputAttributeDescription::default()
                 .binding(0)
                 .location(1)
                 .format(vk::Format::R32G32B32A32_SFLOAT)
-                .offset(8),
+                .offset(16),
         ];
 
         let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
@@ -260,8 +253,7 @@ struct Renderer2D {
     instance: VulkanInstance,
     pipeline: QuadPipeline,
     framebuffers: Vec<vk::Framebuffer>,
-    vertex_buffers: Vec<GpuBuffer>,
-    scratch_vertices: Vec<Vertex2D>,
+    instance_buffers: Vec<GpuBuffer>,
     mem_tracker: MemoryTracker,
     command_pool: vk::CommandPool,
     command_buffers: Vec<vk::CommandBuffer>,
@@ -305,13 +297,12 @@ impl Renderer2D {
         let framebuffers = pipeline.create_framebuffers(&device, &swapchain)?;
 
         let mem_tracker = MemoryTracker::new();
-        let vb_bytes =
-            (MAX_RECTS_PER_FRAME * VERTS_PER_RECT * std::mem::size_of::<Vertex2D>()) as u64;
-        let mut vertex_buffers = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
+        let ib_bytes = (MAX_RECTS_PER_FRAME * std::mem::size_of::<Rect2D>()) as u64;
+        let mut instance_buffers = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
         for _ in 0..MAX_FRAMES_IN_FLIGHT {
-            vertex_buffers.push(GpuBuffer::new_host_visible_mapped(
+            instance_buffers.push(GpuBuffer::new_host_visible_mapped(
                 &device,
-                vb_bytes,
+                ib_bytes,
                 BufferUsage::Vertex,
                 &mem_tracker,
             )?);
@@ -360,8 +351,7 @@ impl Renderer2D {
             instance,
             pipeline,
             framebuffers,
-            vertex_buffers,
-            scratch_vertices: Vec::with_capacity(MAX_RECTS_PER_FRAME * VERTS_PER_RECT),
+            instance_buffers,
             mem_tracker,
             command_pool,
             command_buffers,
@@ -464,52 +454,16 @@ impl Renderer2D {
                 .map_err(|e| PyronError::Internal(format!("reset_fences failed: {e}")))?;
         }
 
-        // Reuse pre-allocated scratch vertex buffer to eliminate per-frame allocations.
+        // Zero-tessellation instanced upload: copy `Rect2D` (32 bytes each) directly to GPU memory.
         let rect_count = rects.len().min(MAX_RECTS_PER_FRAME);
-        self.scratch_vertices.clear();
-        for r in &rects[..rect_count] {
-            let x0 = r.x;
-            let y0 = r.y;
-            let x1 = r.x + r.w;
-            let y1 = r.y + r.h;
-            let c = r.color;
-            self.scratch_vertices.extend_from_slice(&[
-                Vertex2D {
-                    pos: [x0, y0],
-                    color: c,
-                },
-                Vertex2D {
-                    pos: [x1, y0],
-                    color: c,
-                },
-                Vertex2D {
-                    pos: [x1, y1],
-                    color: c,
-                },
-                Vertex2D {
-                    pos: [x0, y0],
-                    color: c,
-                },
-                Vertex2D {
-                    pos: [x1, y1],
-                    color: c,
-                },
-                Vertex2D {
-                    pos: [x0, y1],
-                    color: c,
-                },
-            ]);
-        }
-
-        let vert_count = self.scratch_vertices.len();
-        if vert_count > 0 {
-            let vb_bytes = unsafe {
+        if rect_count > 0 {
+            let ib_bytes = unsafe {
                 std::slice::from_raw_parts(
-                    self.scratch_vertices.as_ptr().cast::<u8>(),
-                    vert_count * std::mem::size_of::<Vertex2D>(),
+                    rects.as_ptr().cast::<u8>(),
+                    rect_count * std::mem::size_of::<Rect2D>(),
                 )
             };
-            self.vertex_buffers[frame].upload_bytes(&self.device, vb_bytes)?;
+            self.instance_buffers[frame].upload_bytes(&self.device, ib_bytes)?;
         }
 
         let cmd = self.command_buffers[frame];
@@ -541,7 +495,7 @@ impl Renderer2D {
                 .clear_values(&clear_vals);
 
             dev.cmd_begin_render_pass(cmd, &rp_begin, vk::SubpassContents::INLINE);
-            if vert_count > 0 {
+            if rect_count > 0 {
                 dev.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipeline.pipeline);
                 dev.cmd_set_viewport(
                     cmd,
@@ -570,8 +524,8 @@ impl Renderer2D {
                     0,
                     push_bytes,
                 );
-                dev.cmd_bind_vertex_buffers(cmd, 0, &[self.vertex_buffers[frame].handle()], &[0]);
-                dev.cmd_draw(cmd, vert_count as u32, 1, 0, 0);
+                dev.cmd_bind_vertex_buffers(cmd, 0, &[self.instance_buffers[frame].handle()], &[0]);
+                dev.cmd_draw(cmd, QUAD_VERTEX_COUNT, rect_count as u32, 0, 0);
             }
             dev.cmd_end_render_pass(cmd);
             dev.end_command_buffer(cmd)
@@ -623,8 +577,8 @@ impl Renderer2D {
         let dev = self.device.handle();
         unsafe {
             let _ = dev.device_wait_idle();
-            for vb in self.vertex_buffers.drain(..) {
-                vb.destroy(&self.device, &self.mem_tracker);
+            for ib in self.instance_buffers.drain(..) {
+                ib.destroy(&self.device, &self.mem_tracker);
             }
             for sem in self.render_finished.drain(..) {
                 dev.destroy_semaphore(sem, None);

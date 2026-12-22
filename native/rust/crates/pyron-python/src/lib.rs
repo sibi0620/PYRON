@@ -2129,6 +2129,30 @@ fn run_vulkan_2d<'py>(
                             }
                         }
                         v
+                    } else if let Ok(buf) = PyBuffer::<f32>::get(&Borrowed::from_ptr(py, rects_ptr))
+                    {
+                        if !buf.is_c_contiguous() {
+                            return Err(pyron_core::PyronError::InvalidArgument(
+                                "rects float32 buffer must be C-contiguous".into(),
+                            ));
+                        }
+                        let floats = buf.item_count();
+                        if floats % 8 != 0 {
+                            return Err(pyron_core::PyronError::InvalidArgument(format!(
+                                "rects float32 buffer length ({floats}) must be a multiple of 8"
+                            )));
+                        }
+                        let n = floats / 8;
+                        let mut v: Vec<pyron_vulkan::Rect2D> = Vec::with_capacity(n);
+                        if n > 0 {
+                            std::ptr::copy_nonoverlapping(
+                                buf.buf_ptr().cast::<pyron_vulkan::Rect2D>(),
+                                v.as_mut_ptr(),
+                                n,
+                            );
+                            v.set_len(n);
+                        }
+                        v
                     } else {
                         let rect_tuples: Vec<RectTuple> =
                             Borrowed::from_ptr(py, rects_ptr).extract().map_err(|e| {
@@ -2274,6 +2298,52 @@ fn transform_points_2d(
     Ok(res.into_pyobject(py)?.into_any().unbind())
 }
 
+/// Transforms a packed C-contiguous writable `float32` buffer `[x0, y0, x1, y1, ...]` in place.
+///
+/// Works zero-copy with stdlib `array.array('f')`, `memoryview`, and optional NumPy arrays.
+#[pyfunction]
+#[pyo3(signature = (buffer, offset = (0.0, 0.0), scale = (1.0, 1.0)))]
+fn transform_points_2d_buffer(
+    py: Python<'_>,
+    buffer: &Bound<'_, PyAny>,
+    offset: (f32, f32),
+    scale: (f32, f32),
+) -> PyResult<usize> {
+    let py_buf = PyBuffer::<f32>::get(buffer).map_err(|e| {
+        InvalidArgumentError::new_err(format!("expected a float32 buffer object: {e}"))
+    })?;
+    if py_buf.readonly() {
+        return Err(InvalidArgumentError::new_err(
+            "expected a writable float32 buffer object",
+        ));
+    }
+    if !py_buf.is_c_contiguous() {
+        return Err(InvalidArgumentError::new_err(
+            "expected a C-contiguous float32 buffer object",
+        ));
+    }
+    let len = py_buf.item_count();
+    if len % 2 != 0 {
+        return Err(InvalidArgumentError::new_err(format!(
+            "float32 buffer length ({len}) must be even (x, y pairs)"
+        )));
+    }
+    let (ox, oy) = offset;
+    let (sx, sy) = scale;
+    let ptr = py_buf.buf_ptr().cast::<f32>() as usize;
+    let count = len / 2;
+    py.allow_threads(move || {
+        // SAFETY: `py_buf` holds a live writable buffer lock for the duration of this call;
+        // `len` is even and buffer is C-contiguous.
+        let slice = unsafe { std::slice::from_raw_parts_mut(ptr as *mut f32, len) };
+        for pair in slice.chunks_exact_mut(2) {
+            pair[0] = pair[0] * sx + ox;
+            pair[1] = pair[1] * sy + oy;
+        }
+    });
+    Ok(count)
+}
+
 /// Sums any Python buffer-protocol object containing `f32` values, releasing the GIL during math.
 #[pyfunction]
 fn sum_f32_buffer(py: Python<'_>, buffer: &Bound<'_, PyAny>) -> PyResult<f64> {
@@ -2353,6 +2423,7 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_vulkan_triangle, m)?)?;
     m.add_function(wrap_pyfunction!(run_vulkan_2d, m)?)?;
     m.add_function(wrap_pyfunction!(transform_points_2d, m)?)?;
+    m.add_function(wrap_pyfunction!(transform_points_2d_buffer, m)?)?;
     m.add_function(wrap_pyfunction!(sum_f32_buffer, m)?)?;
     m.add_function(wrap_pyfunction!(shutdown, m)?)?;
     m.add_function(wrap_pyfunction!(is_shutdown, m)?)?;

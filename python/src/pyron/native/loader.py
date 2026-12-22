@@ -133,6 +133,32 @@ def run_vulkan_2d(
     )
 
 
+def run_vulkan_3d(
+    on_frame: Any,
+    *,
+    title: str = "PYRON 3D",
+    width: int = 1280,
+    height: int = 720,
+    vert_spirv_path: str = "shaders/compiled/mesh.vert.spv",
+    frag_spirv_path: str = "shaders/compiled/mesh.frag.spv",
+    request_validation: bool = False,
+    max_frames: int | None = None,
+) -> dict[str, Any]:
+    """Open a native `winit` + Vulkan 3D window with depth buffer and directional lighting."""
+    return dict(
+        _native.run_vulkan_3d(
+            on_frame=on_frame,
+            title=title,
+            width=width,
+            height=height,
+            vert_spirv_path=vert_spirv_path,
+            frag_spirv_path=frag_spirv_path,
+            request_validation=request_validation,
+            max_frames=max_frames,
+        )
+    )
+
+
 def transform_points_2d(
     points: Sequence[tuple[float, float]],
     offset: tuple[float, float] = (0.0, 0.0),

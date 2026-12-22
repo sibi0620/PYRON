@@ -2253,6 +2253,206 @@ fn run_vulkan_2d<'py>(
     Ok(dict)
 }
 
+#[inline]
+unsafe fn extract_instance3d_fast(
+    obj: *mut pyo3::ffi::PyObject,
+) -> Option<pyron_vulkan::Instance3D> {
+    if pyo3::ffi::PyTuple_CheckExact(obj) == 0 || pyo3::ffi::PyTuple_GET_SIZE(obj) != 13 {
+        return None;
+    }
+    let f = |i: isize| py_obj_to_f64_fast(pyo3::ffi::PyTuple_GET_ITEM(obj, i)).map(|v| v as f32);
+    Some(pyron_vulkan::Instance3D::from_trs(
+        [f(0)?, f(1)?, f(2)?],
+        [f(3)?, f(4)?, f(5)?],
+        [f(6)?, f(7)?, f(8)?],
+        [f(9)?, f(10)?, f(11)?, f(12)?],
+    ))
+}
+
+/// Opens a native `winit` + Vulkan 3D window with depth buffer and directional lighting.
+///
+/// `on_frame(dt, w, h, keys)` returns `(clear_rgba, cam_pos, cam_target, instances, title, should_quit)`
+/// where each instance is `(x, y, z, sx, sy, sz, rx, ry, rz, r, g, b, a)`.
+#[pyfunction]
+#[pyo3(signature = (
+    on_frame,
+    title = "PYRON 3D",
+    width = 1280,
+    height = 720,
+    vert_spirv_path = "shaders/compiled/mesh.vert.spv",
+    frag_spirv_path = "shaders/compiled/mesh.frag.spv",
+    request_validation = false,
+    max_frames = None
+))]
+#[allow(clippy::too_many_arguments)]
+fn run_vulkan_3d<'py>(
+    py: Python<'py>,
+    on_frame: PyObject,
+    title: &str,
+    width: u32,
+    height: u32,
+    vert_spirv_path: &str,
+    frag_spirv_path: &str,
+    request_validation: bool,
+    max_frames: Option<u64>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let vert = std::fs::read(vert_spirv_path).map_err(|e| {
+        InvalidArgumentError::new_err(format!(
+            "failed to read 3D vertex shader '{vert_spirv_path}': {e}"
+        ))
+    })?;
+    let frag = std::fs::read(frag_spirv_path).map_err(|e| {
+        InvalidArgumentError::new_err(format!(
+            "failed to read 3D fragment shader '{frag_spirv_path}': {e}"
+        ))
+    })?;
+    let log_on = std::env::var("PYRON_LOG_LEVEL")
+        .ok()
+        .and_then(|s| s.parse::<i32>().ok())
+        .map_or(true, |lvl| lvl <= 3);
+    if log_on {
+        let info = pyron_core::backend_info();
+        println!(
+            "INFO: Initializing PYRON {} 3D ({}, {}, {})",
+            info.engine_version, info.target_os, info.target_arch, info.profile
+        );
+        println!(
+            "INFO: SHADER: Loaded '{}' ({} bytes)",
+            vert_spirv_path,
+            vert.len()
+        );
+        println!(
+            "INFO: SHADER: Loaded '{}' ({} bytes)",
+            frag_spirv_path,
+            frag.len()
+        );
+    }
+    let enable_validation =
+        request_validation || std::env::var("PYRON_VULKAN_VALIDATION").as_deref() == Ok("1");
+
+    let summary = pyron_vulkan::run_vulkan_3d_app(
+        title,
+        width,
+        height,
+        &vert,
+        &frag,
+        enable_validation,
+        max_frames,
+        |dt, w, h, keys| {
+            let key_list: Vec<&str> = keys.iter().copied().collect();
+            let obj = on_frame
+                .call1(py, (dt, w, h, key_list))
+                .map_err(|e| pyron_core::PyronError::Internal(format!("on_frame 3D error: {e}")))?;
+            let bound = obj.bind(py);
+            let tptr = bound.as_ptr();
+            // SAFETY: Unpacks exact 6-tuple `(clear, cam_pos, cam_target, instances, title, quit)`.
+            let out = unsafe {
+                if pyo3::ffi::PyTuple_CheckExact(tptr) == 0
+                    || pyo3::ffi::PyTuple_GET_SIZE(tptr) != 6
+                {
+                    return Err(pyron_core::PyronError::InvalidArgument(
+                        "on_frame 3D must return a 6-tuple".into(),
+                    ));
+                }
+                let clear_ptr = pyo3::ffi::PyTuple_GET_ITEM(tptr, 0);
+                let pos_ptr = pyo3::ffi::PyTuple_GET_ITEM(tptr, 1);
+                let tgt_ptr = pyo3::ffi::PyTuple_GET_ITEM(tptr, 2);
+                let inst_ptr = pyo3::ffi::PyTuple_GET_ITEM(tptr, 3);
+                let title_ptr = pyo3::ffi::PyTuple_GET_ITEM(tptr, 4);
+                let quit_ptr = pyo3::ffi::PyTuple_GET_ITEM(tptr, 5);
+
+                let c: (f32, f32, f32, f32) = match extract_rect4_fast(clear_ptr) {
+                    Some(v) => v,
+                    None => Borrowed::from_ptr(py, clear_ptr).extract().map_err(|e| {
+                        pyron_core::PyronError::Internal(format!("on_frame 3D clear error: {e}"))
+                    })?,
+                };
+                let cp: (f32, f32, f32) =
+                    Borrowed::from_ptr(py, pos_ptr).extract().map_err(|e| {
+                        pyron_core::PyronError::Internal(format!("on_frame 3D cam_pos error: {e}"))
+                    })?;
+                let ct: (f32, f32, f32) =
+                    Borrowed::from_ptr(py, tgt_ptr).extract().map_err(|e| {
+                        pyron_core::PyronError::Internal(format!(
+                            "on_frame 3D cam_target error: {e}"
+                        ))
+                    })?;
+
+                let mut instances = Vec::new();
+                if pyo3::ffi::PyList_CheckExact(inst_ptr) != 0 {
+                    let len = pyo3::ffi::PyList_GET_SIZE(inst_ptr);
+                    instances.reserve(len as usize);
+                    for i in 0..len {
+                        let item = pyo3::ffi::PyList_GET_ITEM(inst_ptr, i);
+                        if let Some(inst) = extract_instance3d_fast(item) {
+                            instances.push(inst);
+                        } else {
+                            let vals: Vec<f32> =
+                                Borrowed::from_ptr(py, item).extract().map_err(|e| {
+                                    pyron_core::PyronError::Internal(format!(
+                                        "on_frame 3D instance error: {e}"
+                                    ))
+                                })?;
+                            if vals.len() != 13 {
+                                return Err(pyron_core::PyronError::InvalidArgument(format!(
+                                    "3D instance must have 13 floats, got {}",
+                                    vals.len()
+                                )));
+                            }
+                            instances.push(pyron_vulkan::Instance3D::from_trs(
+                                [vals[0], vals[1], vals[2]],
+                                [vals[3], vals[4], vals[5]],
+                                [vals[6], vals[7], vals[8]],
+                                [vals[9], vals[10], vals[11], vals[12]],
+                            ));
+                        }
+                    }
+                } else {
+                    return Err(pyron_core::PyronError::InvalidArgument(
+                        "on_frame 3D instances must be a list".into(),
+                    ));
+                }
+
+                let new_title: Option<String> = if title_ptr == pyo3::ffi::Py_None() {
+                    None
+                } else {
+                    Borrowed::from_ptr(py, title_ptr).extract().map_err(|e| {
+                        pyron_core::PyronError::Internal(format!("on_frame 3D title error: {e}"))
+                    })?
+                };
+                let should_quit = if quit_ptr == pyo3::ffi::Py_False() {
+                    false
+                } else if quit_ptr == pyo3::ffi::Py_True() {
+                    true
+                } else {
+                    Borrowed::from_ptr(py, quit_ptr).extract().map_err(|e| {
+                        pyron_core::PyronError::Internal(format!("on_frame 3D quit error: {e}"))
+                    })?
+                };
+
+                pyron_vulkan::Frame3DOutput {
+                    clear_color: [c.0, c.1, c.2, c.3],
+                    camera_pos: [cp.0, cp.1, cp.2],
+                    camera_target: [ct.0, ct.1, ct.2],
+                    instances,
+                    title: new_title,
+                    should_quit,
+                }
+            };
+            Ok(out)
+        },
+    )
+    .map_err(map_err)?;
+
+    let dict = PyDict::new(py);
+    dict.set_item("frames_presented", summary.frames_presented)?;
+    dict.set_item("device_name", summary.device_name)?;
+    dict.set_item("validation_enabled", summary.validation_enabled)?;
+    dict.set_item("render_duration_ms", summary.render_duration_ms)?;
+    dict.set_item("fps", summary.fps)?;
+    Ok(dict)
+}
+
 /// Transforms a batch of 2D `(x, y)` points in native Rust using a fast C-API list path.
 #[pyfunction]
 fn transform_points_2d(
@@ -2443,6 +2643,7 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(probe_vulkan_buffers, m)?)?;
     m.add_function(wrap_pyfunction!(run_vulkan_triangle, m)?)?;
     m.add_function(wrap_pyfunction!(run_vulkan_2d, m)?)?;
+    m.add_function(wrap_pyfunction!(run_vulkan_3d, m)?)?;
     m.add_function(wrap_pyfunction!(transform_points_2d, m)?)?;
     m.add_function(wrap_pyfunction!(transform_points_2d_buffer, m)?)?;
     m.add_function(wrap_pyfunction!(sum_f32_buffer, m)?)?;

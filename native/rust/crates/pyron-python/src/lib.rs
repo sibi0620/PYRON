@@ -2064,6 +2064,27 @@ fn run_vulkan_2d<'py>(
             "failed to read fragment shader '{frag_spirv_path}': {e}"
         ))
     })?;
+    let log_on = std::env::var("PYRON_LOG_LEVEL")
+        .ok()
+        .and_then(|s| s.parse::<i32>().ok())
+        .map_or(true, |lvl| lvl <= 3);
+    if log_on {
+        let info = pyron_core::backend_info();
+        println!(
+            "INFO: Initializing PYRON {} ({}, {}, {})",
+            info.engine_version, info.target_os, info.target_arch, info.profile
+        );
+        println!(
+            "INFO: SHADER: Loaded '{}' ({} bytes)",
+            vert_spirv_path,
+            vert.len()
+        );
+        println!(
+            "INFO: SHADER: Loaded '{}' ({} bytes)",
+            frag_spirv_path,
+            frag.len()
+        );
+    }
     let enable_validation =
         request_validation || std::env::var("PYRON_VULKAN_VALIDATION").as_deref() == Ok("1");
 

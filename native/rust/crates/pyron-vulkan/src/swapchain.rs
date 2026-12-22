@@ -13,6 +13,7 @@ pub struct VulkanSwapchain {
     loader: swapchain::Device,
     swapchain: vk::SwapchainKHR,
     format: vk::Format,
+    present_mode: vk::PresentModeKHR,
     extent: vk::Extent2D,
     images: Vec<vk::Image>,
     image_views: Vec<vk::ImageView>,
@@ -99,6 +100,7 @@ impl VulkanSwapchain {
             loader,
             swapchain: swapchain_handle,
             format: surface_format.format,
+            present_mode,
             extent,
             images,
             image_views,
@@ -115,6 +117,10 @@ impl VulkanSwapchain {
 
     pub fn format(&self) -> vk::Format {
         self.format
+    }
+
+    pub fn present_mode(&self) -> vk::PresentModeKHR {
+        self.present_mode
     }
 
     pub fn extent(&self) -> vk::Extent2D {

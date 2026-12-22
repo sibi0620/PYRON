@@ -10,6 +10,7 @@ Example:
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
@@ -68,10 +69,11 @@ _show_timestamps: bool = False
 
 
 def set_trace_log_level(level: int) -> None:
-    """Set the minimum log level emitted by :func:`trace_log`."""
+    """Set the minimum log level emitted by :func:`trace_log` and native Rust lifecycle logs."""
     global _min_level
     with _lock:
         _min_level = int(level)
+        os.environ["PYRON_LOG_LEVEL"] = str(_min_level)
 
 
 def get_trace_log_level() -> int:

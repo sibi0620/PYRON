@@ -265,6 +265,16 @@ struct Renderer2D {
     needs_resize: bool,
 }
 
+fn log_info_enabled() -> bool {
+    // Matches raylib's LOG_INFO (3); respect PYRON_LOG_LEVEL env override.
+    if let Ok(val) = std::env::var("PYRON_LOG_LEVEL") {
+        if let Ok(lvl) = val.parse::<i32>() {
+            return lvl <= 3;
+        }
+    }
+    true
+}
+
 impl Renderer2D {
     fn new(
         window: &Window,
@@ -273,6 +283,7 @@ impl Renderer2D {
         vert_spirv: &[u8],
         frag_spirv: &[u8],
     ) -> PyronResult<Self> {
+        let log_on = log_info_enabled();
         let display_handle = window
             .display_handle()
             .map_err(|e| PyronError::Internal(format!("display handle failed: {e}")))?;
@@ -282,6 +293,17 @@ impl Renderer2D {
         let instance = VulkanInstance::with_extensions(title, request_validation, required_exts)?;
         let surface = VulkanSurface::new(&instance, window)?;
         let device = VulkanDevice::pick_best_for_surface(&instance, &surface)?;
+        if log_on {
+            let info = device.info();
+            println!(
+                "INFO: GPU: {} ({}.{}.{}) | validation={}",
+                info.device_name,
+                info.api_version.0,
+                info.api_version.1,
+                info.api_version.2,
+                info.validation_enabled
+            );
+        }
 
         let size = window.inner_size();
         let swapchain = VulkanSwapchain::new(
@@ -293,8 +315,22 @@ impl Renderer2D {
             true,
             None,
         )?;
+        if log_on {
+            let ext = swapchain.extent();
+            println!(
+                "INFO: SWAPCHAIN: {}x{} ({:?}, {:?}, {} images)",
+                ext.width,
+                ext.height,
+                swapchain.format(),
+                swapchain.present_mode(),
+                swapchain.image_count()
+            );
+        }
         let pipeline = QuadPipeline::new(&device, swapchain.format(), vert_spirv, frag_spirv)?;
         let framebuffers = pipeline.create_framebuffers(&device, &swapchain)?;
+        if log_on {
+            println!("INFO: PIPELINE: Instanced 2D quad pipeline ready (32 bytes/rect)");
+        }
 
         let mem_tracker = MemoryTracker::new();
         let ib_bytes = (MAX_RECTS_PER_FRAME * std::mem::size_of::<Rect2D>()) as u64;
@@ -306,6 +342,13 @@ impl Renderer2D {
                 BufferUsage::Vertex,
                 &mem_tracker,
             )?);
+        }
+        if log_on {
+            println!(
+                "INFO: MEMORY: Allocated {}x {} KB persistently mapped instance buffers",
+                MAX_FRAMES_IN_FLIGHT,
+                ib_bytes / 1024
+            );
         }
 
         let pool_info = vk::CommandPoolCreateInfo::default()
@@ -668,6 +711,12 @@ where
             &self.frag_spirv,
         ) {
             Ok(renderer) => {
+                if log_info_enabled() {
+                    println!(
+                        "INFO: WINDOW: [{}] initialized successfully ({}x{})",
+                        self.title, self.width, self.height
+                    );
+                }
                 self.window = Some(window);
                 self.renderer = Some(renderer);
                 self.last_frame = Instant::now();
@@ -775,6 +824,12 @@ where
                 fps,
             };
             renderer.cleanup();
+            if log_info_enabled() {
+                println!(
+                    "INFO: WINDOW: Closed cleanly ({} frames, {:.2} ms, {:.1} FPS)",
+                    summary.frames_presented, summary.render_duration_ms, summary.fps
+                );
+            }
             if self.result.is_none() {
                 self.result = Some(Ok(summary));
             }

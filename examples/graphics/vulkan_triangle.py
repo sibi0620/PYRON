@@ -1,40 +1,31 @@
-"""Milestone A example: opens a real OS window and presents a live Vulkan 1.3+ triangle.
+"""Opens a native Vulkan window and draws a colorful triangle.
 
-Run interactively until you close the window:
+Run:
     uv run --no-sync python examples/graphics/vulkan_triangle.py
 
-Or pass `--frames N` for an automated smoke run:
-    uv run --no-sync python examples/graphics/vulkan_triangle.py --frames 10
+Optional flags:
+    --frames 10     Close automatically after 10 frames
+    --width 1280    Window width
+    --height 720    Window height
 """
-
-from __future__ import annotations
 
 import argparse
 
 import pyron
 
+# 1. Read optional command-line settings.
+parser = argparse.ArgumentParser(description="PYRON Vulkan triangle demo")
+parser.add_argument("--frames", type=int, default=None, help="Exit after N frames")
+parser.add_argument("--width", type=int, default=1280)
+parser.add_argument("--height", type=int, default=720)
+args = parser.parse_args()
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="PYRON live windowed Vulkan triangle demo")
-    parser.add_argument(
-        "--frames",
-        type=int,
-        default=None,
-        help="Optional frame limit to exit after",
-    )
-    parser.add_argument("--width", type=int, default=1280)
-    parser.add_argument("--height", type=int, default=720)
-    args = parser.parse_args()
-
-    summary = pyron.run_vulkan_triangle(
-        title="PYRON Vulkan Demo",
-        width=args.width,
-        height=args.height,
-        request_validation=True,
-        max_frames=args.frames,
-    )
-    print("Presentation summary:", summary)
-
-
-if __name__ == "__main__":
-    main()
+# 2. Open the window and draw the triangle using PYRON's built-in Vulkan shaders.
+summary = pyron.run_vulkan_triangle(
+    title="PYRON Vulkan Demo",
+    width=args.width,
+    height=args.height,
+    request_validation=True,
+    max_frames=args.frames,
+)
+print("Presentation summary:", summary)

@@ -1,19 +1,17 @@
-"""Playable Top-Down Dungeon game powered by PYRON ECS (`Scene`) and Rust collision.
+"""Playable Top-Down Dungeon rendered natively with PYRON (`winit` + Vulkan 1.3+).
+
+ZERO tkinter or third-party GUI libraries — 100% native PYRON!
 
 Controls:
     W/A/S/D or Arrow Keys : Move adventurer
     R                     : Restart dungeon
     Escape                : Quit
-
-Goal:
-    Collect all gold coins while avoiding patrolling red slimes, then enter
-    the green exit portal to descend to the next floor!
 """
 
 from __future__ import annotations
 
+import argparse
 import random
-import tkinter as tk
 
 import pyron
 from pyron.systems import ParticleSystem2D
@@ -25,136 +23,140 @@ WIDTH = COLS * TILE
 HEIGHT = ROWS * TILE
 
 
-def _hex(rgba: tuple[int, int, int, int]) -> str:
-    return f"#{rgba[0]:02x}{rgba[1]:02x}{rgba[2]:02x}"
+def _rgba(c: tuple[int, int, int, int]) -> tuple[float, float, float, float]:
+    return (c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, c[3] / 255.0)
 
 
-class DungeonGame:
-    def __init__(self, root: tk.Tk) -> None:
-        self.root = root
-        self.root.title(f"PYRON {pyron.__version__} — Dungeon")
-        self.root.resizable(False, False)
+def _rect(
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    color: tuple[float, float, float, float],
+) -> tuple[float, float, float, float, float, float, float, float]:
+    return (x, y, w, h, color[0], color[1], color[2], color[3])
 
-        self.canvas = tk.Canvas(
-            root, width=WIDTH, height=HEIGHT, bg="#191620", highlightthickness=0
-        )
-        self.canvas.pack()
 
-        self.keys: set[str] = set()
-        self.particles = ParticleSystem2D()
-        self.floor = 1
-        self.score = 0
-        self.game_over = False
-        self._build_floor()
+def main() -> None:
+    parser = argparse.ArgumentParser(description="PYRON native Vulkan Dungeon")
+    parser.add_argument("--frames", type=int, default=None)
+    args = parser.parse_args()
 
-        root.bind("<KeyPress>", self._on_key_down)
-        root.bind("<KeyRelease>", self._on_key_up)
-        self.root.after(16, self.tick)
+    bg = _rgba((22, 18, 28, 255))
+    wall_col = _rgba((60, 54, 76, 255))
+    player_col = _rgba(pyron.CYAN)
+    enemy_col = _rgba(pyron.RED)
+    coin_col = _rgba(pyron.YELLOW)
+    exit_locked = _rgba(pyron.GRAY)
+    exit_open = _rgba(pyron.GREEN)
 
-    def _build_floor(self) -> None:
-        self.scene = pyron.Scene(f"Floor {self.floor}")
-        self.walls: list[tuple[float, float, float, float]] = []
+    particles = ParticleSystem2D()
+    floor_num = 1
+    score = 0
+    game_over = False
 
-        # Outer border + inner pillars
+    walls: list[tuple[float, float, float, float]] = []
+    coins: list[pyron.Entity] = []
+    enemies: list[tuple[pyron.Entity, float, float]] = []
+    scene = pyron.Scene("Floor 1")
+    player = scene.create_entity("player")
+    exit_pos = ((COLS - 2) * TILE + 4.0, (ROWS - 2) * TILE + 4.0)
+
+    def random_open(min_x: float = TILE * 2.0) -> tuple[float, float]:
+        for _ in range(200):
+            gx = float(random.randint(2, COLS - 3) * TILE)
+            gy = float(random.randint(2, ROWS - 3) * TILE)
+            if gx < min_x:
+                continue
+            box = (gx, gy, float(TILE), float(TILE))
+            if not any(pyron.aabb2d_intersects(box, w) for w in walls):
+                return (gx, gy)
+        return (TILE * 6.0, TILE * 6.0)
+
+    def build_floor() -> None:
+        nonlocal scene, player, walls, coins, enemies
+        scene = pyron.Scene(f"Floor {floor_num}")
+        walls = []
         for x in range(COLS):
-            self.walls.append((x * TILE, 0.0, float(TILE), float(TILE)))
-            self.walls.append((x * TILE, (ROWS - 1) * TILE, float(TILE), float(TILE)))
+            walls.append((float(x * TILE), 0.0, float(TILE), float(TILE)))
+            walls.append((float(x * TILE), float((ROWS - 1) * TILE), float(TILE), float(TILE)))
         for y in range(1, ROWS - 1):
-            self.walls.append((0.0, y * TILE, float(TILE), float(TILE)))
-            self.walls.append(((COLS - 1) * TILE, y * TILE, float(TILE), float(TILE)))
-
-        # Interior pillars spaced so corridors are wide & always navigable
+            walls.append((0.0, float(y * TILE), float(TILE), float(TILE)))
+            walls.append((float((COLS - 1) * TILE), float(y * TILE), float(TILE), float(TILE)))
         for px in (4, 8, 12, 16):
             for py in (4, 9):
                 if random.random() < 0.75:
-                    self.walls.append((px * TILE, py * TILE, float(TILE), float(TILE)))
+                    walls.append((float(px * TILE), float(py * TILE), float(TILE), float(TILE)))
 
-        self.player = self.scene.create_entity("player")
-        self.scene.set_transform(self.player, position=(TILE * 1.6, TILE * 1.6, 0.0))
+        player = scene.create_entity("player")
+        scene.set_transform(player, position=(TILE * 1.6, TILE * 1.6, 0.0))
 
-        self.exit_pos = ((COLS - 2) * TILE + 4.0, (ROWS - 2) * TILE + 4.0)
-        self.coins_remaining = 4 + min(self.floor, 4)
-        self.coins: list[pyron.Entity] = []
-        for _ in range(self.coins_remaining):
-            cx, cy = self._random_open_tile()
-            coin = self.scene.create_entity("coin")
-            self.scene.set_transform(coin, position=(cx + 10.0, cy + 10.0, 0.0))
-            self.coins.append(coin)
+        coins = []
+        for _ in range(4 + min(floor_num, 4)):
+            cx, cy = random_open()
+            c_ent = scene.create_entity("coin")
+            scene.set_transform(c_ent, position=(cx + 10.0, cy + 10.0, 0.0))
+            coins.append(c_ent)
 
-        self.enemies: list[tuple[pyron.Entity, float, float]] = []
-        for _ in range(2 + min(self.floor, 4)):
-            ex, ey = self._random_open_tile(min_x=TILE * 5)
-            enemy = self.scene.create_entity("enemy")
-            self.scene.set_transform(enemy, position=(ex + 6.0, ey + 6.0, 0.0))
-            vx = random.choice([-110.0, 110.0]) * (1.0 + 0.08 * self.floor)
-            vy = random.choice([-90.0, 90.0]) * (1.0 + 0.08 * self.floor)
-            self.enemies.append((enemy, vx, vy))
+        enemies = []
+        for _ in range(2 + min(floor_num, 4)):
+            ex, ey = random_open(min_x=TILE * 5.0)
+            e_ent = scene.create_entity("enemy")
+            scene.set_transform(e_ent, position=(ex + 6.0, ey + 6.0, 0.0))
+            vx = random.choice([-110.0, 110.0]) * (1.0 + 0.08 * floor_num)
+            vy = random.choice([-90.0, 90.0]) * (1.0 + 0.08 * floor_num)
+            enemies.append((e_ent, vx, vy))
 
-        self.particles.particles.clear()
+        particles.particles.clear()
 
-    def _random_open_tile(self, min_x: float = TILE * 2) -> tuple[float, float]:
-        for _ in range(200):
-            gx = random.randint(2, COLS - 3) * TILE
-            gy = random.randint(2, ROWS - 3) * TILE
-            if gx < min_x:
-                continue
-            box = (float(gx), float(gy), float(TILE), float(TILE))
-            if not any(pyron.aabb2d_intersects(box, w) for w in self.walls):
-                return (float(gx), float(gy))
-        return (float(TILE * 6), float(TILE * 6))
-
-    def _on_key_down(self, event: tk.Event) -> None:  # type: ignore[type-arg]
-        k = event.keysym.lower()
-        if k == "escape":
-            self.root.destroy()
-            return
-        if k == "r":
-            self.floor = 1
-            self.score = 0
-            self.game_over = False
-            self._build_floor()
-            return
-        self.keys.add(k)
-
-    def _on_key_up(self, event: tk.Event) -> None:  # type: ignore[type-arg]
-        self.keys.discard(event.keysym.lower())
-
-    def _hits_wall(self, x: float, y: float, size: float) -> bool:
+    def hits_wall(x: float, y: float, size: float) -> bool:
         box = (x, y, size, size)
-        return any(pyron.aabb2d_intersects(box, w) for w in self.walls)
+        return any(pyron.aabb2d_intersects(box, w) for w in walls)
 
-    def tick(self) -> None:
-        dt = 1.0 / 60.0
-        self.particles.update(dt)
+    build_floor()
 
-        if not self.game_over:
-            px, py, _ = self.scene.get_position(self.player)
-            dx = (1.0 if ("d" in self.keys or "right" in self.keys) else 0.0) - (
-                1.0 if ("a" in self.keys or "left" in self.keys) else 0.0
+    def on_frame(
+        dt: float,
+        _w: int,
+        _h: int,
+        keys: list[str],
+    ) -> tuple[tuple[float, float, float, float], list[tuple[float, ...]], str | None, bool]:
+        nonlocal floor_num, score, game_over, coins, enemies
+        ks = set(keys)
+        if "escape" in ks:
+            return (bg, [], None, True)
+        if "r" in ks:
+            floor_num = 1
+            score = 0
+            game_over = False
+            build_floor()
+
+        particles.update(dt)
+        if not game_over:
+            px, py, _ = scene.get_position(player)
+            dx = (1.0 if ("d" in ks or "right" in ks) else 0.0) - (
+                1.0 if ("a" in ks or "left" in ks) else 0.0
             )
-            dy = (1.0 if ("s" in self.keys or "down" in self.keys) else 0.0) - (
-                1.0 if ("w" in self.keys or "up" in self.keys) else 0.0
+            dy = (1.0 if ("s" in ks or "down" in ks) else 0.0) - (
+                1.0 if ("w" in ks or "up" in ks) else 0.0
             )
             speed = 210.0
             psize = 26.0
-            nx = px + dx * speed * dt
-            if not self._hits_wall(nx, py, psize):
-                px = nx
-            ny = py + dy * speed * dt
-            if not self._hits_wall(px, ny, psize):
-                py = ny
-            self.scene.set_transform(self.player, position=(px, py, 0.0))
+            if not hits_wall(px + dx * speed * dt, py, psize):
+                px += dx * speed * dt
+            if not hits_wall(px, py + dy * speed * dt, psize):
+                py += dy * speed * dt
+            scene.set_transform(player, position=(px, py, 0.0))
             pbox = (px, py, psize, psize)
 
-            # Collect coins
-            kept_coins = []
-            for coin in self.coins:
-                cx, cy, _ = self.scene.get_position(coin)
+            kept: list[pyron.Entity] = []
+            for coin in coins:
+                cx, cy, _ = scene.get_position(coin)
                 if pyron.aabb2d_intersects(pbox, (cx, cy, 20.0, 20.0)):
-                    self.scene.destroy_entity(coin)
-                    self.score += 25
+                    scene.destroy_entity(coin)
+                    score += 25
                     for _ in range(8):
-                        self.particles.emit(
+                        particles.emit(
                             cx + 10.0,
                             cy + 10.0,
                             random.uniform(-80, 80),
@@ -162,122 +164,68 @@ class DungeonGame:
                             life=0.35,
                         )
                 else:
-                    kept_coins.append(coin)
-            self.coins = kept_coins
+                    kept.append(coin)
+            coins = kept
 
-            # Patrol enemies
-            updated_enemies = []
-            for enemy, vx, vy in self.enemies:
-                ex, ey, _ = self.scene.get_position(enemy)
+            updated_enemies: list[tuple[pyron.Entity, float, float]] = []
+            for ent, vx, vy in enemies:
+                ex, ey, _ = scene.get_position(ent)
                 esize = 26.0
-                if self._hits_wall(ex + vx * dt, ey, esize):
+                if hits_wall(ex + vx * dt, ey, esize):
                     vx = -vx
                 else:
                     ex += vx * dt
-                if self._hits_wall(ex, ey + vy * dt, esize):
+                if hits_wall(ex, ey + vy * dt, esize):
                     vy = -vy
                 else:
                     ey += vy * dt
-                self.scene.set_transform(enemy, position=(ex, ey, 0.0))
+                scene.set_transform(ent, position=(ex, ey, 0.0))
                 if pyron.aabb2d_intersects(pbox, (ex, ey, esize, esize)):
-                    self.game_over = True
-                updated_enemies.append((enemy, vx, vy))
-            self.enemies = updated_enemies
+                    game_over = True
+                updated_enemies.append((ent, vx, vy))
+            enemies = updated_enemies
 
-            # Unlocked exit portal
-            if not self.coins and pyron.aabb2d_intersects(
-                pbox,
-                (self.exit_pos[0], self.exit_pos[1], 32.0, 32.0),
-            ):
-                self.floor += 1
-                self.score += 100
-                self._build_floor()
+            if not coins and pyron.aabb2d_intersects(pbox, (exit_pos[0], exit_pos[1], 32.0, 32.0)):
+                floor_num += 1
+                score += 100
+                build_floor()
 
-        self._render()
-        self.root.after(16, self.tick)
+        rects: list[tuple[float, ...]] = []
+        for wx, wy, ww, wh in walls:
+            rects.append(_rect(wx + 1.0, wy + 1.0, ww - 2.0, wh - 2.0, wall_col))
+        ex, ey = exit_pos
+        rects.append(_rect(ex, ey, 32.0, 32.0, exit_open if not coins else exit_locked))
+        for coin in coins:
+            cx, cy, _ = scene.get_position(coin)
+            rects.append(_rect(cx, cy, 20.0, 20.0, coin_col))
+        for ent, _, _ in enemies:
+            sx, sy, _ = scene.get_position(ent)
+            rects.append(_rect(sx, sy, 26.0, 26.0, enemy_col))
+        px, py, _ = scene.get_position(player)
+        rects.append(_rect(px, py, 26.0, 26.0, player_col))
+        for p in particles.particles:
+            rects.append(_rect(p.x - 3.0, p.y - 3.0, 6.0, 6.0, coin_col))
 
-    def _render(self) -> None:
-        c = self.canvas
-        c.delete("all")
+        if game_over:
+            rects.append(_rect(0.0, 0.0, float(WIDTH), float(HEIGHT), (0.6, 0.05, 0.05, 0.28)))
 
-        # Walls
-        for wx, wy, ww, wh in self.walls:
-            c.create_rectangle(wx, wy, wx + ww, wy + wh, fill="#383446", outline="#262230")
-
-        # Exit portal (gray while locked, green when all coins collected)
-        ex, ey = self.exit_pos
-        exit_col = _hex(pyron.GREEN if not self.coins else pyron.GRAY)
-        c.create_rectangle(
-            ex, ey, ex + 32, ey + 32, fill=exit_col, outline=_hex(pyron.WHITE), width=2
+        status = (
+            "DEFEATED (R)" if game_over else ("EXIT OPEN" if not coins else f"Coins: {len(coins)}")
         )
-
-        # Coins
-        for coin in self.coins:
-            cx, cy, _ = self.scene.get_position(coin)
-            c.create_oval(
-                cx, cy, cx + 20, cy + 20, fill=_hex(pyron.YELLOW), outline=_hex(pyron.ORANGE)
-            )
-
-        # Enemies
-        for enemy, _, _ in self.enemies:
-            sx, sy, _ = self.scene.get_position(enemy)
-            c.create_rectangle(sx, sy, sx + 26, sy + 26, fill=_hex(pyron.RED), outline="")
-
-        # Player
-        px, py, _ = self.scene.get_position(self.player)
-        c.create_rectangle(
-            px, py, px + 26, py + 26, fill=_hex(pyron.CYAN), outline=_hex(pyron.WHITE)
+        title = (
+            f"PYRON {pyron.__version__} — Dungeon (Vulkan) | "
+            f"Floor {floor_num} | Score {score} | {status}"
         )
+        return (bg, rects, title, False)
 
-        # Particles
-        for p in self.particles.particles:
-            c.create_oval(p.x - 3, p.y - 3, p.x + 3, p.y + 3, fill=_hex(pyron.YELLOW), outline="")
-
-        # HUD
-        status = "EXIT UNLOCKED!" if not self.coins else f"Coins left: {len(self.coins)}"
-        hud = (
-            f"Floor: {self.floor}   Score: {self.score}   "
-            f"{status}   Entities: {self.scene.entity_count}"
-        )
-        c.create_text(
-            12,
-            10,
-            anchor="nw",
-            text=hud,
-            fill=_hex(pyron.WHITE),
-            font=("Consolas", 13, "bold"),
-        )
-
-        if self.game_over:
-            c.create_rectangle(
-                WIDTH // 2 - 170,
-                HEIGHT // 2 - 55,
-                WIDTH // 2 + 170,
-                HEIGHT // 2 + 55,
-                fill="#14111a",
-                outline=_hex(pyron.RED),
-                width=2,
-            )
-            c.create_text(
-                WIDTH // 2,
-                HEIGHT // 2 - 14,
-                text="DEFEATED",
-                fill=_hex(pyron.RED),
-                font=("Consolas", 24, "bold"),
-            )
-            c.create_text(
-                WIDTH // 2,
-                HEIGHT // 2 + 22,
-                text="Press R to restart  |  Esc to quit",
-                fill=_hex(pyron.WHITE),
-                font=("Consolas", 12),
-            )
-
-
-def main() -> None:
-    root = tk.Tk()
-    DungeonGame(root)
-    root.mainloop()
+    summary = pyron.run_vulkan_2d(
+        on_frame,
+        title=f"PYRON {pyron.__version__} — Dungeon (Vulkan)",
+        width=WIDTH,
+        height=HEIGHT,
+        max_frames=args.frames,
+    )
+    print("Dungeon exited:", summary)
 
 
 if __name__ == "__main__":

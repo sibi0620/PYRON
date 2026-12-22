@@ -7,6 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [0.2.0] - 2026-12-22
 
 ### Added
+- **Native Vulkan 2D Quad Renderer & Pure-PYRON Games:**
+  - Added GLSL shaders `shaders/2d/quad.vert` & `shaders/2d/quad.frag` (compiled to SPIR-V) with push-constant screen-size transform and alpha blending.
+  - Added `native/rust/crates/pyron-vulkan/src/renderer2d.rs` (`run_vulkan_2d_app`) and exposed `pyron.run_vulkan_2d(...)` with live keyboard state, dynamic vertex buffer upload, swapchain resize handling, and reverse-order cleanup.
+  - Rewrote `examples/games/snake.py`, `examples/games/ping_pong.py`, and `examples/games/dungeon.py` to use **100% native PYRON (`winit` + Vulkan)** with zero `tkinter`.
 - **Multiplayer Milestone 3 — Lobby, Interpolation, Localization & Dedicated Server:**
   - Added `python/src/pyron/multiplayer/lobby.py` (`Lobby`, `LobbyMember`, `ChatMessage`), `replication.py` (`SnapshotInterpolator`, `NetworkStats`), `python/src/pyron/localization.py` (UTF-8 localization with fallback & Tamil support), `examples/multiplayer/dedicated_server.py`, and `tests/python/test_multiplayer_advanced.py`.
 - **Multiplayer Milestone 2 — LAN Host/Client Networking & Discovery:**

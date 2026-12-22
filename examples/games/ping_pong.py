@@ -1,121 +1,113 @@
-"""Playable 2-Player Local Ping Pong game powered by PYRON subsystems.
+"""Playable 2-Player Ping Pong rendered natively with PYRON (`winit` + Vulkan 1.3+).
+
+ZERO tkinter or third-party GUI libraries — 100% native PYRON!
 
 Controls:
     Player 1 (Left)  : W / S
     Player 2 (Right) : Up / Down
     R                : Reset match
     Escape           : Quit
-
-Uses `pyron.LocalSession` for two independent local players,
-`pyron.aabb2d_intersects` (Rust) for paddle collision checks, and
-`pyron.ParticleSystem2D` for impact sparks.
 """
 
 from __future__ import annotations
 
+import argparse
 import random
-import tkinter as tk
 
 import pyron
 from pyron.systems import ParticleSystem2D
 
-WIDTH = 900
+WIDTH = 960
 HEIGHT = 540
-PADDLE_W = 14
-PADDLE_H = 96
-BALL_SIZE = 16
+PADDLE_W = 14.0
+PADDLE_H = 96.0
+BALL_SIZE = 16.0
 PADDLE_SPEED = 420.0
 WIN_SCORE = 7
 
 
-def _hex(rgba: tuple[int, int, int, int]) -> str:
-    return f"#{rgba[0]:02x}{rgba[1]:02x}{rgba[2]:02x}"
+def _rgba(c: tuple[int, int, int, int]) -> tuple[float, float, float, float]:
+    return (c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, c[3] / 255.0)
 
 
-class PingPongGame:
-    def __init__(self, root: tk.Tk) -> None:
-        self.root = root
-        self.root.title(f"PYRON {pyron.__version__} — Ping Pong (2P Local)")
-        self.root.resizable(False, False)
+def _rect(
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    color: tuple[float, float, float, float],
+) -> tuple[float, float, float, float, float, float, float, float]:
+    return (x, y, w, h, color[0], color[1], color[2], color[3])
 
-        self.canvas = tk.Canvas(
-            root,
-            width=WIDTH,
-            height=HEIGHT,
-            bg="#151822",
-            highlightthickness=0,
-        )
-        self.canvas.pack()
 
-        # Two independent local players via PYRON's LocalSession
-        self.session = pyron.LocalSession(max_players=2)
-        self.p1 = self.session.add_player("P1", controller="keyboard_wasd", position=(36.0, 222.0))
-        self.p2 = self.session.add_player(
-            "P2",
-            controller="keyboard_arrows",
-            position=(WIDTH - 50.0, 222.0),
-        )
-        self.p1.bind("up", pyron.KEY_W)
-        self.p1.bind("down", pyron.KEY_S)
-        self.p2.bind("up", pyron.KEY_UP)
-        self.p2.bind("down", pyron.KEY_DOWN)
+def main() -> None:
+    parser = argparse.ArgumentParser(description="PYRON native Vulkan 2P Ping Pong")
+    parser.add_argument("--frames", type=int, default=None)
+    args = parser.parse_args()
 
-        self.particles = ParticleSystem2D()
-        self.scores = [0, 0]
-        self.winner: str | None = None
-        self._serve(direction=1)
+    bg = _rgba((16, 20, 30, 255))
+    net_col = _rgba((46, 54, 78, 255))
+    p1_col = _rgba(pyron.CYAN)
+    p2_col = _rgba(pyron.ORANGE)
+    ball_col = _rgba(pyron.WHITE)
+    spark_col = _rgba(pyron.YELLOW)
 
-        root.bind("<KeyPress>", lambda e: self._set_key(e.keysym.lower(), True))
-        root.bind("<KeyRelease>", lambda e: self._set_key(e.keysym.lower(), False))
-        self.root.after(16, self.tick)
+    session = pyron.LocalSession(max_players=2)
+    p1 = session.add_player("P1", controller="keyboard_wasd", position=(36.0, 222.0))
+    p2 = session.add_player("P2", controller="keyboard_arrows", position=(WIDTH - 50.0, 222.0))
+    p1.bind("up", pyron.KEY_W)
+    p1.bind("down", pyron.KEY_S)
+    p2.bind("up", pyron.KEY_UP)
+    p2.bind("down", pyron.KEY_DOWN)
 
-    def _serve(self, direction: int) -> None:
-        self.ball_x = WIDTH / 2 - BALL_SIZE / 2
-        self.ball_y = HEIGHT / 2 - BALL_SIZE / 2
-        self.ball_vx = 340.0 * direction
-        self.ball_vy = random.uniform(-190.0, 190.0)
+    particles = ParticleSystem2D()
+    scores = [0, 0]
+    ball = [WIDTH / 2 - BALL_SIZE / 2, HEIGHT / 2 - BALL_SIZE / 2, 340.0, 140.0]
+    winner: str | None = None
 
-    def _reset_match(self) -> None:
-        self.scores = [0, 0]
-        self.winner = None
-        self.p1.position[1] = HEIGHT / 2 - PADDLE_H / 2
-        self.p2.position[1] = HEIGHT / 2 - PADDLE_H / 2
-        self.particles.particles.clear()
-        self._serve(direction=random.choice([-1, 1]))
+    def serve(direction: int) -> None:
+        ball[0] = WIDTH / 2 - BALL_SIZE / 2
+        ball[1] = HEIGHT / 2 - BALL_SIZE / 2
+        ball[2] = 340.0 * direction
+        ball[3] = random.uniform(-190.0, 190.0)
 
-    def _set_key(self, key: str, is_down: bool) -> None:
-        if is_down and key == "escape":
-            self.root.destroy()
-            return
-        if is_down and key == "r":
-            self._reset_match()
-            return
-        if key == "w":
-            self.p1.input.set_key(pyron.KEY_W, is_down)
-        elif key == "s":
-            self.p1.input.set_key(pyron.KEY_S, is_down)
-        elif key == "up":
-            self.p2.input.set_key(pyron.KEY_UP, is_down)
-        elif key == "down":
-            self.p2.input.set_key(pyron.KEY_DOWN, is_down)
-
-    def _spawn_sparks(self, x: float, y: float, color_dir: int) -> None:
+    def spawn_sparks(x: float, y: float, dx_sign: int) -> None:
         for _ in range(10):
-            self.particles.emit(
+            particles.emit(
                 x,
                 y,
-                random.uniform(40, 160) * color_dir,
+                random.uniform(50, 170) * dx_sign,
                 random.uniform(-140, 140),
-                life=0.32,
+                life=0.3,
             )
 
-    def tick(self) -> None:
-        dt = 1.0 / 60.0
-        self.particles.update(dt)
+    def on_frame(
+        dt: float,
+        _w: int,
+        _h: int,
+        keys: list[str],
+    ) -> tuple[tuple[float, float, float, float], list[tuple[float, ...]], str | None, bool]:
+        nonlocal winner
+        ks = set(keys)
+        if "escape" in ks:
+            return (bg, [], None, True)
+        if "r" in ks:
+            scores[0] = 0
+            scores[1] = 0
+            winner = None
+            p1.position[1] = HEIGHT / 2 - PADDLE_H / 2
+            p2.position[1] = HEIGHT / 2 - PADDLE_H / 2
+            particles.particles.clear()
+            serve(random.choice([-1, 1]))
 
-        if self.winner is None:
-            # Update paddles using PYRON player inputs
-            for p in self.session.players:
+        p1.input.set_key(pyron.KEY_W, "w" in ks)
+        p1.input.set_key(pyron.KEY_S, "s" in ks)
+        p2.input.set_key(pyron.KEY_UP, "up" in ks)
+        p2.input.set_key(pyron.KEY_DOWN, "down" in ks)
+
+        particles.update(dt)
+        if winner is None:
+            for p in session.players:
                 dy = (1.0 if p.input.is_action_down("down") else 0.0) - (
                     1.0 if p.input.is_action_down("up") else 0.0
                 )
@@ -123,130 +115,72 @@ class PingPongGame:
                     0.0, min(HEIGHT - PADDLE_H, p.position[1] + dy * PADDLE_SPEED * dt)
                 )
 
-            # Move ball
-            self.ball_x += self.ball_vx * dt
-            self.ball_y += self.ball_vy * dt
+            ball[0] += ball[2] * dt
+            ball[1] += ball[3] * dt
+            if ball[1] <= 0.0:
+                ball[1] = 0.0
+                ball[3] = abs(ball[3])
+            elif ball[1] + BALL_SIZE >= HEIGHT:
+                ball[1] = HEIGHT - BALL_SIZE
+                ball[3] = -abs(ball[3])
 
-            if self.ball_y <= 0.0:
-                self.ball_y = 0.0
-                self.ball_vy = abs(self.ball_vy)
-            elif self.ball_y + BALL_SIZE >= HEIGHT:
-                self.ball_y = HEIGHT - BALL_SIZE
-                self.ball_vy = -abs(self.ball_vy)
+            ball_box = (ball[0], ball[1], BALL_SIZE, BALL_SIZE)
+            p1_box = (p1.position[0], p1.position[1], PADDLE_W, PADDLE_H)
+            p2_box = (p2.position[0], p2.position[1], PADDLE_W, PADDLE_H)
 
-            ball_box = (self.ball_x, self.ball_y, float(BALL_SIZE), float(BALL_SIZE))
-            p1_box = (self.p1.position[0], self.p1.position[1], float(PADDLE_W), float(PADDLE_H))
-            p2_box = (self.p2.position[0], self.p2.position[1], float(PADDLE_W), float(PADDLE_H))
+            if ball[2] < 0 and pyron.aabb2d_intersects(ball_box, p1_box):
+                ball[0] = p1_box[0] + PADDLE_W
+                rel = ((ball[1] + BALL_SIZE / 2) - (p1_box[1] + PADDLE_H / 2)) / (PADDLE_H / 2)
+                ball[2] = min(680.0, abs(ball[2]) * 1.06)
+                ball[3] = rel * 320.0
+                spawn_sparks(ball[0], ball[1] + BALL_SIZE / 2, 1)
+            elif ball[2] > 0 and pyron.aabb2d_intersects(ball_box, p2_box):
+                ball[0] = p2_box[0] - BALL_SIZE
+                rel = ((ball[1] + BALL_SIZE / 2) - (p2_box[1] + PADDLE_H / 2)) / (PADDLE_H / 2)
+                ball[2] = -min(680.0, abs(ball[2]) * 1.06)
+                ball[3] = rel * 320.0
+                spawn_sparks(ball[0] + BALL_SIZE, ball[1] + BALL_SIZE / 2, -1)
 
-            # Rust-backed AABB collision check
-            if self.ball_vx < 0 and pyron.aabb2d_intersects(ball_box, p1_box):
-                self.ball_x = p1_box[0] + PADDLE_W
-                rel = ((self.ball_y + BALL_SIZE / 2) - (p1_box[1] + PADDLE_H / 2)) / (PADDLE_H / 2)
-                self.ball_vx = min(680.0, abs(self.ball_vx) * 1.06)
-                self.ball_vy = rel * 320.0
-                self._spawn_sparks(self.ball_x, self.ball_y + BALL_SIZE / 2, 1)
-            elif self.ball_vx > 0 and pyron.aabb2d_intersects(ball_box, p2_box):
-                self.ball_x = p2_box[0] - BALL_SIZE
-                rel = ((self.ball_y + BALL_SIZE / 2) - (p2_box[1] + PADDLE_H / 2)) / (PADDLE_H / 2)
-                self.ball_vx = -min(680.0, abs(self.ball_vx) * 1.06)
-                self.ball_vy = rel * 320.0
-                self._spawn_sparks(self.ball_x + BALL_SIZE, self.ball_y + BALL_SIZE / 2, -1)
-
-            if self.ball_x < -BALL_SIZE:
-                self.scores[1] += 1
-                if self.scores[1] >= WIN_SCORE:
-                    self.winner = "PLAYER 2 WINS!"
+            if ball[0] < -BALL_SIZE:
+                scores[1] += 1
+                if scores[1] >= WIN_SCORE:
+                    winner = "P2 WINS"
                 else:
-                    self._serve(direction=1)
-            elif self.ball_x > WIDTH:
-                self.scores[0] += 1
-                if self.scores[0] >= WIN_SCORE:
-                    self.winner = "PLAYER 1 WINS!"
+                    serve(1)
+            elif ball[0] > WIDTH:
+                scores[0] += 1
+                if scores[0] >= WIN_SCORE:
+                    winner = "P1 WINS"
                 else:
-                    self._serve(direction=-1)
+                    serve(-1)
 
-        self._render()
-        self.root.after(16, self.tick)
+        rects: list[tuple[float, ...]] = []
+        for y in range(12, HEIGHT, 28):
+            rects.append(_rect(WIDTH / 2 - 2.0, float(y), 4.0, 14.0, net_col))
+        rects.append(_rect(p1.position[0], p1.position[1], PADDLE_W, PADDLE_H, p1_col))
+        rects.append(_rect(p2.position[0], p2.position[1], PADDLE_W, PADDLE_H, p2_col))
+        rects.append(_rect(ball[0], ball[1], BALL_SIZE, BALL_SIZE, ball_col))
+        for p in particles.particles:
+            rects.append(_rect(p.x - 2.5, p.y - 2.5, 5.0, 5.0, spark_col))
 
-    def _render(self) -> None:
-        c = self.canvas
-        c.delete("all")
+        # Score pips at top of screen
+        for i in range(scores[0]):
+            rects.append(_rect(WIDTH / 2 - 36.0 - i * 18.0, 18.0, 12.0, 12.0, p1_col))
+        for i in range(scores[1]):
+            rects.append(_rect(WIDTH / 2 + 24.0 + i * 18.0, 18.0, 12.0, 12.0, p2_col))
 
-        # Center dashed line
-        for y in range(10, HEIGHT, 28):
-            c.create_rectangle(
-                WIDTH // 2 - 2, y, WIDTH // 2 + 2, y + 14, fill="#2e354a", outline=""
-            )
+        status = f"{winner} (R to reset)" if winner else f"P1 {scores[0]} - {scores[1]} P2"
+        title = f"PYRON {pyron.__version__} — Ping Pong (Vulkan) | {status}"
+        return (bg, rects, title, False)
 
-        # Paddles
-        c.create_rectangle(
-            self.p1.position[0],
-            self.p1.position[1],
-            self.p1.position[0] + PADDLE_W,
-            self.p1.position[1] + PADDLE_H,
-            fill=_hex(pyron.CYAN),
-            outline="",
-        )
-        c.create_rectangle(
-            self.p2.position[0],
-            self.p2.position[1],
-            self.p2.position[0] + PADDLE_W,
-            self.p2.position[1] + PADDLE_H,
-            fill=_hex(pyron.ORANGE),
-            outline="",
-        )
-
-        # Ball
-        c.create_oval(
-            self.ball_x,
-            self.ball_y,
-            self.ball_x + BALL_SIZE,
-            self.ball_y + BALL_SIZE,
-            fill=_hex(pyron.WHITE),
-            outline="",
-        )
-
-        # Sparks
-        for p in self.particles.particles:
-            c.create_oval(p.x - 2, p.y - 2, p.x + 2, p.y + 2, fill=_hex(pyron.YELLOW), outline="")
-
-        # Scores & hints
-        c.create_text(
-            WIDTH // 2 - 60,
-            40,
-            text=str(self.scores[0]),
-            fill=_hex(pyron.CYAN),
-            font=("Consolas", 36, "bold"),
-        )
-        c.create_text(
-            WIDTH // 2 + 60,
-            40,
-            text=str(self.scores[1]),
-            fill=_hex(pyron.ORANGE),
-            font=("Consolas", 36, "bold"),
-        )
-        c.create_text(
-            WIDTH // 2,
-            HEIGHT - 18,
-            text="P1: W/S   |   P2: Up/Down   |   R: Reset   |   Esc: Quit",
-            fill="#8892a8",
-            font=("Consolas", 11),
-        )
-
-        if self.winner:
-            c.create_text(
-                WIDTH // 2,
-                HEIGHT // 2,
-                text=self.winner,
-                fill=_hex(pyron.YELLOW),
-                font=("Consolas", 28, "bold"),
-            )
-
-
-def main() -> None:
-    root = tk.Tk()
-    PingPongGame(root)
-    root.mainloop()
+    summary = pyron.run_vulkan_2d(
+        on_frame,
+        title=f"PYRON {pyron.__version__} — Ping Pong (Vulkan)",
+        width=WIDTH,
+        height=HEIGHT,
+        max_frames=args.frames,
+    )
+    print("Ping Pong exited:", summary)
 
 
 if __name__ == "__main__":

@@ -1876,6 +1876,89 @@ fn run_vulkan_triangle<'py>(
     Ok(dict)
 }
 
+type RectTuple = (f32, f32, f32, f32, f32, f32, f32, f32);
+type Frame2DTuple = ((f32, f32, f32, f32), Vec<RectTuple>, Option<String>, bool);
+
+/// Opens a native `winit` + Vulkan 2D window calling `on_frame(dt, w, h, keys)` every frame.
+///
+/// `on_frame` returns `(clear_rgba, rects, title, should_quit)` where each rect is
+/// `(x, y, w, h, r, g, b, a)` with normalized `0..1` linear/RGBA floats.
+#[pyfunction]
+#[pyo3(signature = (
+    on_frame,
+    title = "PYRON",
+    width = 1280,
+    height = 720,
+    vert_spirv_path = "shaders/compiled/quad.vert.spv",
+    frag_spirv_path = "shaders/compiled/quad.frag.spv",
+    request_validation = true,
+    max_frames = None
+))]
+#[allow(clippy::too_many_arguments)]
+fn run_vulkan_2d<'py>(
+    py: Python<'py>,
+    on_frame: PyObject,
+    title: &str,
+    width: u32,
+    height: u32,
+    vert_spirv_path: &str,
+    frag_spirv_path: &str,
+    request_validation: bool,
+    max_frames: Option<u64>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let vert = std::fs::read(vert_spirv_path).map_err(|e| {
+        InvalidArgumentError::new_err(format!(
+            "failed to read vertex shader '{vert_spirv_path}': {e}"
+        ))
+    })?;
+    let frag = std::fs::read(frag_spirv_path).map_err(|e| {
+        InvalidArgumentError::new_err(format!(
+            "failed to read fragment shader '{frag_spirv_path}': {e}"
+        ))
+    })?;
+
+    let summary = pyron_vulkan::run_vulkan_2d_app(
+        title,
+        width,
+        height,
+        &vert,
+        &frag,
+        request_validation,
+        max_frames,
+        |dt, w, h, keys| {
+            let key_list: Vec<&str> = keys.iter().copied().collect();
+            let res: Frame2DTuple = on_frame
+                .call1(py, (dt, w, h, key_list))
+                .and_then(|obj| obj.extract(py))
+                .map_err(|e| pyron_core::PyronError::Internal(format!("on_frame error: {e}")))?;
+            let (clear, rect_tuples, new_title, should_quit) = res;
+            let rects = rect_tuples
+                .into_iter()
+                .map(|(x, y, rw, rh, r, g, b, a)| pyron_vulkan::Rect2D {
+                    x,
+                    y,
+                    w: rw,
+                    h: rh,
+                    color: [r, g, b, a],
+                })
+                .collect();
+            Ok(pyron_vulkan::Frame2DOutput {
+                clear_color: [clear.0, clear.1, clear.2, clear.3],
+                rects,
+                title: new_title,
+                should_quit,
+            })
+        },
+    )
+    .map_err(map_err)?;
+
+    let dict = PyDict::new(py);
+    dict.set_item("frames_presented", summary.frames_presented)?;
+    dict.set_item("device_name", summary.device_name)?;
+    dict.set_item("validation_enabled", summary.validation_enabled)?;
+    Ok(dict)
+}
+
 /// Transforms a batch of 2D `(x, y)` points in native Rust with the GIL released.
 #[pyfunction]
 fn transform_points_2d(
@@ -1962,6 +2045,7 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(probe_vulkan, m)?)?;
     m.add_function(wrap_pyfunction!(probe_vulkan_buffers, m)?)?;
     m.add_function(wrap_pyfunction!(run_vulkan_triangle, m)?)?;
+    m.add_function(wrap_pyfunction!(run_vulkan_2d, m)?)?;
     m.add_function(wrap_pyfunction!(transform_points_2d, m)?)?;
     m.add_function(wrap_pyfunction!(sum_f32_buffer, m)?)?;
     m.add_function(wrap_pyfunction!(shutdown, m)?)?;

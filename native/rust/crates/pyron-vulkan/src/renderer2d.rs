@@ -1,0 +1,863 @@
+//! Native Vulkan 2D batched rectangle renderer powered by `winit 0.30` and `ash 0.38`.
+
+use std::collections::HashSet;
+use std::ffi::CString;
+use std::time::Instant;
+
+use ash::vk;
+use pyron_core::{PyronError, PyronResult};
+use raw_window_handle::HasDisplayHandle;
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{Window, WindowId};
+
+use crate::buffer::{BufferUsage, GpuBuffer};
+use crate::device::VulkanDevice;
+use crate::instance::VulkanInstance;
+use crate::memory::MemoryTracker;
+use crate::surface::VulkanSurface;
+use crate::swapchain::VulkanSwapchain;
+
+const MAX_FRAMES_IN_FLIGHT: usize = 2;
+const MAX_RECTS_PER_FRAME: usize = 8192;
+const VERTS_PER_RECT: usize = 6;
+
+/// Interleaved 2D colored vertex matching `shaders/2d/quad.vert`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct Vertex2D {
+    pub pos: [f32; 2],
+    pub color: [f32; 4],
+}
+
+/// Immediate 2D rectangle submitted by Python/Rust each frame.
+#[derive(Debug, Clone, Copy)]
+pub struct Rect2D {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub color: [f32; 4],
+}
+
+/// Output produced by the per-frame game callback.
+#[derive(Debug, Clone)]
+pub struct Frame2DOutput {
+    pub clear_color: [f32; 4],
+    pub rects: Vec<Rect2D>,
+    pub title: Option<String>,
+    pub should_quit: bool,
+}
+
+/// Summary returned when the native 2D Vulkan window exits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct App2DSummary {
+    pub frames_presented: u64,
+    pub device_name: String,
+    pub validation_enabled: bool,
+}
+
+struct QuadPipeline {
+    render_pass: vk::RenderPass,
+    layout: vk::PipelineLayout,
+    pipeline: vk::Pipeline,
+}
+
+impl QuadPipeline {
+    fn new(
+        device: &VulkanDevice,
+        swapchain_format: vk::Format,
+        vert_spirv: &[u8],
+        frag_spirv: &[u8],
+    ) -> PyronResult<Self> {
+        let dev = device.handle();
+
+        let color_attachment = vk::AttachmentDescription::default()
+            .format(swapchain_format)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .load_op(vk::AttachmentLoadOp::CLEAR)
+            .store_op(vk::AttachmentStoreOp::STORE)
+            .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
+            .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+            .initial_layout(vk::ImageLayout::UNDEFINED)
+            .final_layout(vk::ImageLayout::PRESENT_SRC_KHR);
+
+        let color_ref = [vk::AttachmentReference::default()
+            .attachment(0)
+            .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)];
+
+        let subpass = [vk::SubpassDescription::default()
+            .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
+            .color_attachments(&color_ref)];
+
+        let dependency = [vk::SubpassDependency::default()
+            .src_subpass(vk::SUBPASS_EXTERNAL)
+            .dst_subpass(0)
+            .src_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
+            .dst_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
+            .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)];
+
+        let rp_info = vk::RenderPassCreateInfo::default()
+            .attachments(std::slice::from_ref(&color_attachment))
+            .subpasses(&subpass)
+            .dependencies(&dependency);
+
+        let render_pass = unsafe { dev.create_render_pass(&rp_info, None) }
+            .map_err(|e| PyronError::Internal(format!("create_render_pass failed: {e}")))?;
+
+        let vert_module = device.create_shader_module(vert_spirv)?;
+        let frag_module = match device.create_shader_module(frag_spirv) {
+            Ok(m) => m,
+            Err(e) => {
+                device.destroy_shader_module(vert_module);
+                unsafe { dev.destroy_render_pass(render_pass, None) };
+                return Err(e);
+            }
+        };
+
+        let entry = CString::new("main").unwrap();
+        let stages = [
+            vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::VERTEX)
+                .module(vert_module)
+                .name(&entry),
+            vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::FRAGMENT)
+                .module(frag_module)
+                .name(&entry),
+        ];
+
+        let binding_desc = [vk::VertexInputBindingDescription::default()
+            .binding(0)
+            .stride(std::mem::size_of::<Vertex2D>() as u32)
+            .input_rate(vk::VertexInputRate::VERTEX)];
+
+        let attr_desc = [
+            vk::VertexInputAttributeDescription::default()
+                .binding(0)
+                .location(0)
+                .format(vk::Format::R32G32_SFLOAT)
+                .offset(0),
+            vk::VertexInputAttributeDescription::default()
+                .binding(0)
+                .location(1)
+                .format(vk::Format::R32G32B32A32_SFLOAT)
+                .offset(8),
+        ];
+
+        let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
+            .vertex_binding_descriptions(&binding_desc)
+            .vertex_attribute_descriptions(&attr_desc);
+
+        let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
+            .topology(vk::PrimitiveTopology::TRIANGLE_LIST);
+        let viewport_state = vk::PipelineViewportStateCreateInfo::default()
+            .viewport_count(1)
+            .scissor_count(1);
+        let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+        let dynamic_state =
+            vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
+
+        let rasterizer = vk::PipelineRasterizationStateCreateInfo::default()
+            .polygon_mode(vk::PolygonMode::FILL)
+            .line_width(1.0)
+            .cull_mode(vk::CullModeFlags::NONE)
+            .front_face(vk::FrontFace::CLOCKWISE);
+        let multisample = vk::PipelineMultisampleStateCreateInfo::default()
+            .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+
+        let blend_attachment = [vk::PipelineColorBlendAttachmentState::default()
+            .blend_enable(true)
+            .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+            .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(vk::BlendFactor::ONE)
+            .dst_alpha_blend_factor(vk::BlendFactor::ZERO)
+            .alpha_blend_op(vk::BlendOp::ADD)
+            .color_write_mask(vk::ColorComponentFlags::RGBA)];
+        let color_blend =
+            vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachment);
+
+        let push_ranges = [vk::PushConstantRange::default()
+            .stage_flags(vk::ShaderStageFlags::VERTEX)
+            .offset(0)
+            .size(std::mem::size_of::<[f32; 2]>() as u32)];
+        let layout_info =
+            vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&push_ranges);
+        let layout = unsafe { dev.create_pipeline_layout(&layout_info, None) }
+            .map_err(|e| PyronError::Internal(format!("create_pipeline_layout failed: {e}")))?;
+
+        let pipe_info = [vk::GraphicsPipelineCreateInfo::default()
+            .stages(&stages)
+            .vertex_input_state(&vertex_input)
+            .input_assembly_state(&input_assembly)
+            .viewport_state(&viewport_state)
+            .rasterization_state(&rasterizer)
+            .multisample_state(&multisample)
+            .color_blend_state(&color_blend)
+            .dynamic_state(&dynamic_state)
+            .layout(layout)
+            .render_pass(render_pass)
+            .subpass(0)];
+
+        let pipeline =
+            unsafe { dev.create_graphics_pipelines(vk::PipelineCache::null(), &pipe_info, None) }
+                .map_err(|(_, e)| {
+                PyronError::Internal(format!("create_graphics_pipelines failed: {e}"))
+            })?[0];
+
+        device.destroy_shader_module(vert_module);
+        device.destroy_shader_module(frag_module);
+
+        Ok(Self {
+            render_pass,
+            layout,
+            pipeline,
+        })
+    }
+
+    fn create_framebuffers(
+        &self,
+        device: &VulkanDevice,
+        swapchain: &VulkanSwapchain,
+    ) -> PyronResult<Vec<vk::Framebuffer>> {
+        let extent = swapchain.extent();
+        let mut fbs = Vec::with_capacity(swapchain.image_views().len());
+        for &view in swapchain.image_views() {
+            let attachments = [view];
+            let fb_info = vk::FramebufferCreateInfo::default()
+                .render_pass(self.render_pass)
+                .attachments(&attachments)
+                .width(extent.width)
+                .height(extent.height)
+                .layers(1);
+            let fb = unsafe { device.handle().create_framebuffer(&fb_info, None) }
+                .map_err(|e| PyronError::Internal(format!("create_framebuffer failed: {e}")))?;
+            fbs.push(fb);
+        }
+        Ok(fbs)
+    }
+
+    fn destroy(&self, device: &VulkanDevice) {
+        unsafe {
+            device.handle().destroy_pipeline(self.pipeline, None);
+            device.handle().destroy_pipeline_layout(self.layout, None);
+            device.handle().destroy_render_pass(self.render_pass, None);
+        }
+    }
+}
+
+struct Renderer2D {
+    // Declared in strict reverse creation order for safe Drop after `cleanup()`.
+    swapchain: VulkanSwapchain,
+    device: VulkanDevice,
+    surface: VulkanSurface,
+    instance: VulkanInstance,
+    pipeline: QuadPipeline,
+    framebuffers: Vec<vk::Framebuffer>,
+    vertex_buffers: Vec<GpuBuffer>,
+    mem_tracker: MemoryTracker,
+    command_pool: vk::CommandPool,
+    command_buffers: Vec<vk::CommandBuffer>,
+    image_available: [vk::Semaphore; MAX_FRAMES_IN_FLIGHT],
+    render_finished: Vec<vk::Semaphore>,
+    in_flight: [vk::Fence; MAX_FRAMES_IN_FLIGHT],
+    current_frame: usize,
+    frames_presented: u64,
+    needs_resize: bool,
+}
+
+impl Renderer2D {
+    fn new(
+        window: &Window,
+        title: &str,
+        request_validation: bool,
+        vert_spirv: &[u8],
+        frag_spirv: &[u8],
+    ) -> PyronResult<Self> {
+        let display_handle = window
+            .display_handle()
+            .map_err(|e| PyronError::Internal(format!("display handle failed: {e}")))?;
+        let required_exts = ash_window::enumerate_required_extensions(display_handle.as_raw())
+            .map_err(|e| PyronError::Internal(format!("surface extensions failed: {e}")))?;
+
+        let instance = VulkanInstance::with_extensions(title, request_validation, required_exts)?;
+        let surface = VulkanSurface::new(&instance, window)?;
+        let device = VulkanDevice::pick_best_for_surface(&instance, &surface)?;
+
+        let size = window.inner_size();
+        let swapchain = VulkanSwapchain::new(
+            &instance,
+            &device,
+            &surface,
+            size.width.max(1),
+            size.height.max(1),
+            true,
+            None,
+        )?;
+        let pipeline = QuadPipeline::new(&device, swapchain.format(), vert_spirv, frag_spirv)?;
+        let framebuffers = pipeline.create_framebuffers(&device, &swapchain)?;
+
+        let mem_tracker = MemoryTracker::new();
+        let vb_bytes =
+            (MAX_RECTS_PER_FRAME * VERTS_PER_RECT * std::mem::size_of::<Vertex2D>()) as u64;
+        let mut vertex_buffers = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
+        for _ in 0..MAX_FRAMES_IN_FLIGHT {
+            vertex_buffers.push(GpuBuffer::new_host_visible(
+                &device,
+                vb_bytes,
+                BufferUsage::Vertex,
+                &mem_tracker,
+            )?);
+        }
+
+        let pool_info = vk::CommandPoolCreateInfo::default()
+            .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER)
+            .queue_family_index(device.info().graphics_queue_family);
+        let command_pool = unsafe { device.handle().create_command_pool(&pool_info, None) }
+            .map_err(|e| PyronError::Internal(format!("create_command_pool failed: {e}")))?;
+
+        let alloc_info = vk::CommandBufferAllocateInfo::default()
+            .command_pool(command_pool)
+            .level(vk::CommandBufferLevel::PRIMARY)
+            .command_buffer_count(MAX_FRAMES_IN_FLIGHT as u32);
+        let command_buffers = unsafe { device.handle().allocate_command_buffers(&alloc_info) }
+            .map_err(|e| PyronError::Internal(format!("allocate_command_buffers failed: {e}")))?;
+
+        let sem_info = vk::SemaphoreCreateInfo::default();
+        let fence_info = vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED);
+        let image_available = [
+            unsafe { device.handle().create_semaphore(&sem_info, None) }
+                .map_err(|e| PyronError::Internal(format!("create_semaphore failed: {e}")))?,
+            unsafe { device.handle().create_semaphore(&sem_info, None) }
+                .map_err(|e| PyronError::Internal(format!("create_semaphore failed: {e}")))?,
+        ];
+        let in_flight = [
+            unsafe { device.handle().create_fence(&fence_info, None) }
+                .map_err(|e| PyronError::Internal(format!("create_fence failed: {e}")))?,
+            unsafe { device.handle().create_fence(&fence_info, None) }
+                .map_err(|e| PyronError::Internal(format!("create_fence failed: {e}")))?,
+        ];
+
+        let mut render_finished = Vec::with_capacity(swapchain.image_count());
+        for _ in 0..swapchain.image_count() {
+            render_finished.push(
+                unsafe { device.handle().create_semaphore(&sem_info, None) }
+                    .map_err(|e| PyronError::Internal(format!("create_semaphore failed: {e}")))?,
+            );
+        }
+
+        Ok(Self {
+            swapchain,
+            device,
+            surface,
+            instance,
+            pipeline,
+            framebuffers,
+            vertex_buffers,
+            mem_tracker,
+            command_pool,
+            command_buffers,
+            image_available,
+            render_finished,
+            in_flight,
+            current_frame: 0,
+            frames_presented: 0,
+            needs_resize: false,
+        })
+    }
+
+    fn recreate_swapchain(&mut self, window: &Window) -> PyronResult<bool> {
+        let size = window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return Ok(false);
+        }
+        unsafe {
+            let _ = self.device.handle().device_wait_idle();
+            for fb in self.framebuffers.drain(..) {
+                self.device.handle().destroy_framebuffer(fb, None);
+            }
+        }
+        let mut old = std::mem::replace(
+            &mut self.swapchain,
+            VulkanSwapchain::new(
+                &self.instance,
+                &self.device,
+                &self.surface,
+                size.width,
+                size.height,
+                true,
+                None,
+            )?,
+        );
+        old.destroy(&self.device);
+
+        let sem_info = vk::SemaphoreCreateInfo::default();
+        while self.render_finished.len() < self.swapchain.image_count() {
+            self.render_finished.push(
+                unsafe { self.device.handle().create_semaphore(&sem_info, None) }
+                    .map_err(|e| PyronError::Internal(format!("create_semaphore failed: {e}")))?,
+            );
+        }
+
+        self.framebuffers = self
+            .pipeline
+            .create_framebuffers(&self.device, &self.swapchain)?;
+        self.needs_resize = false;
+        Ok(true)
+    }
+
+    fn draw_rects(
+        &mut self,
+        window: &Window,
+        clear: [f32; 4],
+        rects: &[Rect2D],
+    ) -> PyronResult<()> {
+        let size = window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return Ok(());
+        }
+        if self.needs_resize && !self.recreate_swapchain(window)? {
+            return Ok(());
+        }
+
+        let frame = self.current_frame;
+        let fence = self.in_flight[frame];
+        let dev = self.device.handle();
+
+        unsafe {
+            dev.wait_for_fences(&[fence], true, u64::MAX)
+                .map_err(|e| PyronError::Internal(format!("wait_for_fences failed: {e}")))?;
+        }
+
+        let acquire = unsafe {
+            self.swapchain.loader().acquire_next_image(
+                self.swapchain.handle(),
+                u64::MAX,
+                self.image_available[frame],
+                vk::Fence::null(),
+            )
+        };
+
+        let image_index = match acquire {
+            Ok((idx, _)) => idx,
+            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
+                let _ = self.recreate_swapchain(window)?;
+                return Ok(());
+            }
+            Err(e) => {
+                return Err(PyronError::Internal(format!(
+                    "acquire_next_image failed: {e}"
+                )));
+            }
+        };
+
+        unsafe {
+            dev.reset_fences(&[fence])
+                .map_err(|e| PyronError::Internal(format!("reset_fences failed: {e}")))?;
+        }
+
+        // Tessellate rects into interleaved vertices and upload to this frame's GPU buffer.
+        let rect_count = rects.len().min(MAX_RECTS_PER_FRAME);
+        let mut vertices = Vec::with_capacity(rect_count * VERTS_PER_RECT);
+        for r in &rects[..rect_count] {
+            let x0 = r.x;
+            let y0 = r.y;
+            let x1 = r.x + r.w;
+            let y1 = r.y + r.h;
+            let c = r.color;
+            vertices.push(Vertex2D {
+                pos: [x0, y0],
+                color: c,
+            });
+            vertices.push(Vertex2D {
+                pos: [x1, y0],
+                color: c,
+            });
+            vertices.push(Vertex2D {
+                pos: [x1, y1],
+                color: c,
+            });
+            vertices.push(Vertex2D {
+                pos: [x0, y0],
+                color: c,
+            });
+            vertices.push(Vertex2D {
+                pos: [x1, y1],
+                color: c,
+            });
+            vertices.push(Vertex2D {
+                pos: [x0, y1],
+                color: c,
+            });
+        }
+
+        let vb_bytes: &[u8] = if vertices.is_empty() {
+            &[]
+        } else {
+            unsafe {
+                std::slice::from_raw_parts(
+                    vertices.as_ptr().cast::<u8>(),
+                    vertices.len() * std::mem::size_of::<Vertex2D>(),
+                )
+            }
+        };
+        if !vb_bytes.is_empty() {
+            self.vertex_buffers[frame].upload_bytes(&self.device, vb_bytes)?;
+        }
+
+        let cmd = self.command_buffers[frame];
+        let extent = self.swapchain.extent();
+        let screen_size = [extent.width as f32, extent.height as f32];
+        let push_bytes: &[u8] = unsafe {
+            std::slice::from_raw_parts(
+                screen_size.as_ptr().cast::<u8>(),
+                std::mem::size_of_val(&screen_size),
+            )
+        };
+
+        unsafe {
+            dev.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())
+                .map_err(|e| PyronError::Internal(format!("reset_command_buffer failed: {e}")))?;
+            dev.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default())
+                .map_err(|e| PyronError::Internal(format!("begin_command_buffer failed: {e}")))?;
+
+            let clear_vals = [vk::ClearValue {
+                color: vk::ClearColorValue { float32: clear },
+            }];
+            let rp_begin = vk::RenderPassBeginInfo::default()
+                .render_pass(self.pipeline.render_pass)
+                .framebuffer(self.framebuffers[image_index as usize])
+                .render_area(vk::Rect2D {
+                    offset: vk::Offset2D { x: 0, y: 0 },
+                    extent,
+                })
+                .clear_values(&clear_vals);
+
+            dev.cmd_begin_render_pass(cmd, &rp_begin, vk::SubpassContents::INLINE);
+            if !vertices.is_empty() {
+                dev.cmd_bind_pipeline(
+                    cmd,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    self.pipeline.pipeline,
+                );
+                dev.cmd_set_viewport(
+                    cmd,
+                    0,
+                    &[vk::Viewport {
+                        x: 0.0,
+                        y: 0.0,
+                        width: extent.width as f32,
+                        height: extent.height as f32,
+                        min_depth: 0.0,
+                        max_depth: 1.0,
+                    }],
+                );
+                dev.cmd_set_scissor(
+                    cmd,
+                    0,
+                    &[vk::Rect2D {
+                        offset: vk::Offset2D { x: 0, y: 0 },
+                        extent,
+                    }],
+                );
+                dev.cmd_push_constants(
+                    cmd,
+                    self.pipeline.layout,
+                    vk::ShaderStageFlags::VERTEX,
+                    0,
+                    push_bytes,
+                );
+                dev.cmd_bind_vertex_buffers(cmd, 0, &[self.vertex_buffers[frame].handle()], &[0]);
+                dev.cmd_draw(cmd, vertices.len() as u32, 1, 0, 0);
+            }
+            dev.cmd_end_render_pass(cmd);
+            dev.end_command_buffer(cmd)
+                .map_err(|e| PyronError::Internal(format!("end_command_buffer failed: {e}")))?;
+        }
+
+        let wait_semaphores = [self.image_available[frame]];
+        let wait_stages = [vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
+        let signal_semaphores = [self.render_finished[image_index as usize]];
+        let cmd_bufs = [cmd];
+        let submit_info = [vk::SubmitInfo::default()
+            .wait_semaphores(&wait_semaphores)
+            .wait_dst_stage_mask(&wait_stages)
+            .command_buffers(&cmd_bufs)
+            .signal_semaphores(&signal_semaphores)];
+
+        unsafe {
+            dev.queue_submit(self.device.graphics_queue(), &submit_info, fence)
+                .map_err(|e| PyronError::Internal(format!("queue_submit failed: {e}")))?;
+        }
+
+        let swapchains = [self.swapchain.handle()];
+        let image_indices = [image_index];
+        let present_info = vk::PresentInfoKHR::default()
+            .wait_semaphores(&signal_semaphores)
+            .swapchains(&swapchains)
+            .image_indices(&image_indices);
+
+        match unsafe {
+            self.swapchain
+                .loader()
+                .queue_present(self.device.present_queue(), &present_info)
+        } {
+            Ok(false) => {}
+            Ok(true) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
+                self.needs_resize = true;
+            }
+            Err(e) => {
+                return Err(PyronError::Internal(format!("queue_present failed: {e}")));
+            }
+        }
+
+        self.current_frame = (self.current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
+        self.frames_presented += 1;
+        Ok(())
+    }
+
+    fn cleanup(&mut self) {
+        let dev = self.device.handle();
+        unsafe {
+            let _ = dev.device_wait_idle();
+            for vb in self.vertex_buffers.drain(..) {
+                vb.destroy(&self.device, &self.mem_tracker);
+            }
+            for sem in self.render_finished.drain(..) {
+                dev.destroy_semaphore(sem, None);
+            }
+            for &sem in &self.image_available {
+                dev.destroy_semaphore(sem, None);
+            }
+            for &fence in &self.in_flight {
+                dev.destroy_fence(fence, None);
+            }
+            dev.destroy_command_pool(self.command_pool, None);
+            for fb in self.framebuffers.drain(..) {
+                dev.destroy_framebuffer(fb, None);
+            }
+        }
+        self.pipeline.destroy(&self.device);
+        self.swapchain.destroy(&self.device);
+    }
+}
+
+fn map_keycode(code: KeyCode) -> Option<&'static str> {
+    match code {
+        KeyCode::KeyW => Some("w"),
+        KeyCode::KeyA => Some("a"),
+        KeyCode::KeyS => Some("s"),
+        KeyCode::KeyD => Some("d"),
+        KeyCode::KeyR => Some("r"),
+        KeyCode::ArrowUp => Some("up"),
+        KeyCode::ArrowDown => Some("down"),
+        KeyCode::ArrowLeft => Some("left"),
+        KeyCode::ArrowRight => Some("right"),
+        KeyCode::Space => Some("space"),
+        KeyCode::Enter => Some("enter"),
+        KeyCode::Escape => Some("escape"),
+        _ => None,
+    }
+}
+
+struct App2DRunner<F>
+where
+    F: FnMut(f32, u32, u32, &HashSet<&'static str>) -> PyronResult<Frame2DOutput>,
+{
+    title: String,
+    width: u32,
+    height: u32,
+    max_frames: Option<u64>,
+    request_validation: bool,
+    vert_spirv: Vec<u8>,
+    frag_spirv: Vec<u8>,
+    callback: F,
+    keys_down: HashSet<&'static str>,
+    last_frame: Instant,
+    window: Option<Window>,
+    renderer: Option<Renderer2D>,
+    result: Option<PyronResult<App2DSummary>>,
+}
+
+impl<F> ApplicationHandler for App2DRunner<F>
+where
+    F: FnMut(f32, u32, u32, &HashSet<&'static str>) -> PyronResult<Frame2DOutput>,
+{
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attrs = Window::default_attributes()
+            .with_title(&self.title)
+            .with_inner_size(LogicalSize::new(self.width, self.height));
+
+        let window = match event_loop.create_window(attrs) {
+            Ok(w) => w,
+            Err(e) => {
+                self.result = Some(Err(PyronError::Internal(format!(
+                    "failed to create winit window: {e}"
+                ))));
+                event_loop.exit();
+                return;
+            }
+        };
+
+        match Renderer2D::new(
+            &window,
+            &self.title,
+            self.request_validation,
+            &self.vert_spirv,
+            &self.frag_spirv,
+        ) {
+            Ok(renderer) => {
+                self.window = Some(window);
+                self.renderer = Some(renderer);
+                self.last_frame = Instant::now();
+            }
+            Err(err) => {
+                self.result = Some(Err(err));
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(_) => {
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.needs_resize = true;
+                }
+            }
+            WindowEvent::KeyboardInput { event: key_ev, .. } => {
+                if let PhysicalKey::Code(code) = key_ev.physical_key {
+                    if let Some(name) = map_keycode(code) {
+                        match key_ev.state {
+                            ElementState::Pressed => {
+                                self.keys_down.insert(name);
+                            }
+                            ElementState::Released => {
+                                self.keys_down.remove(name);
+                            }
+                        }
+                    }
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                let now = Instant::now();
+                let dt = now
+                    .duration_since(self.last_frame)
+                    .as_secs_f32()
+                    .clamp(0.0, 0.1);
+                self.last_frame = now;
+
+                if let (Some(window), Some(renderer)) = (&self.window, &mut self.renderer) {
+                    let size = window.inner_size();
+                    let output = match (self.callback)(dt, size.width, size.height, &self.keys_down)
+                    {
+                        Ok(out) => out,
+                        Err(err) => {
+                            self.result = Some(Err(err));
+                            event_loop.exit();
+                            return;
+                        }
+                    };
+
+                    if let Some(new_title) = output.title {
+                        window.set_title(&new_title);
+                    }
+                    if output.should_quit {
+                        event_loop.exit();
+                        return;
+                    }
+                    if let Err(err) = renderer.draw_rects(window, output.clear_color, &output.rects)
+                    {
+                        self.result = Some(Err(err));
+                        event_loop.exit();
+                        return;
+                    }
+                    if let Some(limit) = self.max_frames {
+                        if renderer.frames_presented >= limit {
+                            event_loop.exit();
+                            return;
+                        }
+                    }
+                    window.request_redraw();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(renderer) = &mut self.renderer {
+            let summary = App2DSummary {
+                frames_presented: renderer.frames_presented,
+                device_name: renderer.device.info().device_name.clone(),
+                validation_enabled: renderer.device.info().validation_enabled,
+            };
+            renderer.cleanup();
+            if self.result.is_none() {
+                self.result = Some(Ok(summary));
+            }
+        }
+        self.renderer = None;
+        self.window = None;
+    }
+}
+
+/// Runs a native `winit` + Vulkan 2D rectangle application loop.
+#[allow(clippy::too_many_arguments)]
+pub fn run_vulkan_2d_app<F>(
+    title: &str,
+    width: u32,
+    height: u32,
+    vert_spirv: &[u8],
+    frag_spirv: &[u8],
+    request_validation: bool,
+    max_frames: Option<u64>,
+    callback: F,
+) -> PyronResult<App2DSummary>
+where
+    F: FnMut(f32, u32, u32, &HashSet<&'static str>) -> PyronResult<Frame2DOutput>,
+{
+    let event_loop = EventLoop::new()
+        .map_err(|e| PyronError::Internal(format!("failed to create event loop: {e}")))?;
+    event_loop.set_control_flow(ControlFlow::Poll);
+
+    let mut runner = App2DRunner {
+        title: title.to_string(),
+        width,
+        height,
+        max_frames,
+        request_validation,
+        vert_spirv: vert_spirv.to_vec(),
+        frag_spirv: frag_spirv.to_vec(),
+        callback,
+        keys_down: HashSet::new(),
+        last_frame: Instant::now(),
+        window: None,
+        renderer: None,
+        result: None,
+    };
+
+    event_loop
+        .run_app(&mut runner)
+        .map_err(|e| PyronError::Internal(format!("event loop error: {e}")))?;
+
+    runner.result.unwrap_or_else(|| {
+        Err(PyronError::Internal(
+            "2D Vulkan window exited without producing a summary".into(),
+        ))
+    })
+}

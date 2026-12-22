@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **Milestone B — Renderer Foundation Expansion:**
+  - `pyron-renderer`: Added `frame.rs` (`FrameScheduler`), `resources.rs` (`TextureFormat`, `BufferDescriptor`, `TextureDescriptor`, `ShaderDescriptor`, `RenderTargetDescriptor`, `RenderResourceManager` with generational handle lifetime tracking), and `pipeline_cache.rs` (`PipelineKey`, `PipelineCache`).
 - **Milestone A — Windowed Vulkan Presentation:**
   - `pyron-vulkan`: Added `surface.rs` (`VulkanSurface`), `swapchain.rs` (`VulkanSwapchain`), `pipeline.rs` (`TrianglePipeline`), `presentation.rs` (`winit 0.30` `ApplicationHandler` live triangle loop with `MAX_FRAMES_IN_FLIGHT = 2`, per-image `render_finished` semaphores, resize/zero-size handling, swapchain recreation, and reverse-order cleanup).
   - Updated `device.rs` (`pick_best_for_surface` with `VK_KHR_swapchain` & present queue selection) and `instance.rs` (`with_extensions`).

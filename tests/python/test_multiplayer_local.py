@@ -6,9 +6,10 @@ import pyron
 from pyron.errors import InvalidArgumentError
 
 
-def test_version_is_bumped_to_0_2_0() -> None:
-    assert pyron.__version__ == "0.2.0"
-    assert pyron.native_version() == "0.2.0"
+def test_version_matches_native_and_is_at_least_0_2_0() -> None:
+    assert pyron.__version__ == pyron.native_version()
+    parts = tuple(int(p) for p in pyron.__version__.split("."))
+    assert parts >= (0, 2, 0)
 
 
 def test_local_two_player_independent_input_and_movement() -> None:

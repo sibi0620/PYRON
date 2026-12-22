@@ -137,7 +137,7 @@ from pyron.scene import Scene, SceneManager
 from pyron.ui import UI
 from pyron.window import Window
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 check_version_compatibility(__version__)
 

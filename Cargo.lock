@@ -1761,14 +1761,14 @@ dependencies = [
 
 [[package]]
 name = "pyron-2d"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pyron-core",
 ]
 
 [[package]]
 name = "pyron-3d"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "glam",
  "pyron-2d",
@@ -1776,14 +1776,14 @@ dependencies = [
 
 [[package]]
 name = "pyron-animation"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pyron-core",
 ]
 
 [[package]]
 name = "pyron-assets"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image",
  "pyron-core",
@@ -1791,7 +1791,7 @@ dependencies = [
 
 [[package]]
 name = "pyron-audio"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cpal",
  "pyron-core",
@@ -1799,18 +1799,18 @@ dependencies = [
 
 [[package]]
 name = "pyron-core"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "pyron-ecs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pyron-core",
 ]
 
 [[package]]
 name = "pyron-font"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ab_glyph",
  "pyron-core",
@@ -1818,7 +1818,7 @@ dependencies = [
 
 [[package]]
 name = "pyron-gltf"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "gltf",
  "pyron-3d",
@@ -1827,18 +1827,18 @@ dependencies = [
 
 [[package]]
 name = "pyron-input"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "pyron-network"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pyron-core",
 ]
 
 [[package]]
 name = "pyron-physics"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pyron-core",
  "rapier3d",
@@ -1846,7 +1846,7 @@ dependencies = [
 
 [[package]]
 name = "pyron-python"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pyo3",
  "pyron-2d",
@@ -1865,21 +1865,21 @@ dependencies = [
 
 [[package]]
 name = "pyron-renderer"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pyron-core",
 ]
 
 [[package]]
 name = "pyron-ui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pyron-2d",
 ]
 
 [[package]]
 name = "pyron-vulkan"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ash",
  "ash-window",
@@ -1890,7 +1890,7 @@ dependencies = [
 
 [[package]]
 name = "pyron-window"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pyron-core",
 ]

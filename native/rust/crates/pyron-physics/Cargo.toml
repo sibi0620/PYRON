@@ -1,0 +1,10 @@
+[package]
+name = "pyron-physics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Fixed-timestep 2D/3D collision detection, rigid body dynamics, and raycasting for PYRON."
+
+[dependencies]
+pyron-core.workspace = true

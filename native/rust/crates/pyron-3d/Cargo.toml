@@ -1,0 +1,11 @@
+[package]
+name = "pyron-3d"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "3D camera, procedural meshes, and draw-batch foundations for PYRON."
+
+[dependencies]
+glam.workspace = true
+pyron-2d.workspace = true

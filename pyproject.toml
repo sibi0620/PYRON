@@ -1,0 +1,47 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "pyron"
+version = "0.1.0"
+description = "PYRON — Create Worlds. Simply. High-performance Python game development framework powered by Rust and Vulkan."
+requires-python = ">=3.11"
+license = { text = "MIT" }
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Rust",
+    "Topic :: Games/Entertainment",
+    "Topic :: Software Development :: Libraries :: Application Frameworks",
+]
+
+[dependency-groups]
+dev = [
+    "maturin>=1.7,<2.0",
+    "pytest>=8.0",
+    "ruff>=0.8",
+]
+
+[tool.maturin]
+manifest-path = "native/rust/crates/pyron-python/Cargo.toml"
+python-source = "python/src"
+module-name = "pyron._native"
+features = ["pyo3/extension-module"]
+bindings = "pyo3"
+
+[tool.pytest.ini_options]
+testpaths = ["tests/python"]
+addopts = "-v"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["python/src", "tests/python"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "B"]

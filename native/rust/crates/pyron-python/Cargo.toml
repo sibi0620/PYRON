@@ -1,0 +1,25 @@
+[package]
+name = "pyron-python"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "PyO3 native Python bindings for PYRON."
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+pyron-core.workspace = true
+pyron-window.workspace = true
+pyron-input.workspace = true
+pyron-vulkan.workspace = true
+pyron-2d.workspace = true
+pyron-3d.workspace = true
+pyron-ecs.workspace = true
+pyron-physics.workspace = true
+pyron-audio.workspace = true
+pyron-animation.workspace = true
+pyo3.workspace = true

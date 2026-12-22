@@ -1,0 +1,1620 @@
+//! PyO3 extension module (`pyron._native`) exposing PYRON's native Rust engine to Python.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+use pyo3::buffer::PyBuffer;
+use pyo3::create_exception;
+use pyo3::exceptions::PyException;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+
+use pyron_2d::{Camera2D, Color, DrawBatch2D, DrawCommand2D};
+use pyron_3d::{Camera3D, DrawBatch3D, DrawCommand3D, Mesh3D, Projection3D};
+use pyron_animation::{KeyframeTrack, SpriteAnimation};
+use pyron_audio::AudioMixer;
+use pyron_core::batch;
+use pyron_core::config::EngineConfig;
+use pyron_core::engine::Engine;
+use pyron_core::error::PyronError as CoreError;
+use pyron_core::events::EngineEvent;
+use pyron_core::handle::{HandleArena, ResourceHandle as CoreHandle};
+use pyron_ecs::{Entity as CoreEntity, Transform, World};
+use pyron_input::InputState;
+use pyron_physics::{BodyType, PhysicsWorld3D};
+use pyron_window::{WindowConfig, WindowState};
+
+// Structured Python exception hierarchy mapped from `pyron_core::PyronError`.
+create_exception!(_native, PyronError, PyException);
+create_exception!(_native, InvalidArgumentError, PyronError);
+create_exception!(_native, ResourceNotFoundError, PyronError);
+create_exception!(_native, VersionMismatchError, PyronError);
+create_exception!(_native, EngineStateError, PyronError);
+
+static SHUTDOWN_FLAG: AtomicBool = AtomicBool::new(false);
+
+type EventTuple = (String, Option<u32>, Option<u32>, Option<String>);
+
+fn map_err(err: CoreError) -> PyErr {
+    let msg = err.to_string();
+    match err {
+        CoreError::InvalidArgument(_) => InvalidArgumentError::new_err(msg),
+        CoreError::NotFound(_) => ResourceNotFoundError::new_err(msg),
+        CoreError::VersionMismatch { .. } => VersionMismatchError::new_err(msg),
+        CoreError::AlreadyShutdown => EngineStateError::new_err(msg),
+        CoreError::Internal(_) => PyronError::new_err(msg),
+    }
+}
+
+/// Opaque generational handle referencing a native PYRON resource.
+#[pyclass(name = "ResourceHandle", frozen, eq, hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct PyResourceHandle {
+    inner: CoreHandle,
+}
+
+#[pymethods]
+impl PyResourceHandle {
+    #[getter]
+    fn slot(&self) -> u32 {
+        self.inner.slot()
+    }
+
+    #[getter]
+    fn generation(&self) -> u32 {
+        self.inner.generation()
+    }
+
+    #[getter]
+    fn kind(&self) -> u16 {
+        self.inner.kind()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "ResourceHandle(slot={}, generation={}, kind={})",
+            self.inner.slot(),
+            self.inner.generation(),
+            self.inner.kind()
+        )
+    }
+}
+
+/// Thread-safe generational registry for opaque named native resources.
+#[pyclass(name = "ResourceRegistry")]
+struct PyResourceRegistry {
+    arena: Mutex<HandleArena<String>>,
+    closed: AtomicBool,
+}
+
+#[pymethods]
+impl PyResourceRegistry {
+    #[new]
+    #[pyo3(signature = (kind = 1))]
+    fn new(kind: u16) -> Self {
+        Self {
+            arena: Mutex::new(HandleArena::new(kind)),
+            closed: AtomicBool::new(false),
+        }
+    }
+
+    fn insert(&self, label: String) -> PyResult<PyResourceHandle> {
+        self.ensure_open()?;
+        let mut arena = self
+            .arena
+            .lock()
+            .map_err(|_| PyronError::new_err("registry lock poisoned"))?;
+        let handle = arena.insert(label).map_err(map_err)?;
+        Ok(PyResourceHandle { inner: handle })
+    }
+
+    fn get(&self, handle: PyResourceHandle) -> PyResult<String> {
+        self.ensure_open()?;
+        let arena = self
+            .arena
+            .lock()
+            .map_err(|_| PyronError::new_err("registry lock poisoned"))?;
+        arena.get(handle.inner).cloned().map_err(map_err)
+    }
+
+    fn remove(&self, handle: PyResourceHandle) -> PyResult<String> {
+        self.ensure_open()?;
+        let mut arena = self
+            .arena
+            .lock()
+            .map_err(|_| PyronError::new_err("registry lock poisoned"))?;
+        arena.remove(handle.inner).map_err(map_err)
+    }
+
+    fn __len__(&self) -> PyResult<usize> {
+        let arena = self
+            .arena
+            .lock()
+            .map_err(|_| PyronError::new_err("registry lock poisoned"))?;
+        Ok(arena.len())
+    }
+
+    fn clear(&self) -> PyResult<()> {
+        let mut arena = self
+            .arena
+            .lock()
+            .map_err(|_| PyronError::new_err("registry lock poisoned"))?;
+        arena.clear();
+        Ok(())
+    }
+
+    fn shutdown(&self) -> PyResult<()> {
+        self.closed.store(true, Ordering::SeqCst);
+        self.clear()
+    }
+
+    #[getter]
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+}
+
+impl PyResourceRegistry {
+    fn ensure_open(&self) -> PyResult<()> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(map_err(CoreError::AlreadyShutdown));
+        }
+        Ok(())
+    }
+}
+
+/// Timing snapshot returned by `Engine.tick()` / `Engine.tick_with_dt()`.
+#[pyclass(name = "FrameStep", frozen)]
+#[derive(Debug, Clone, Copy)]
+struct PyFrameStep {
+    #[pyo3(get)]
+    frame_index: u64,
+    #[pyo3(get)]
+    delta_time: f64,
+    #[pyo3(get)]
+    elapsed_time: f64,
+    #[pyo3(get)]
+    fixed_steps: u32,
+    #[pyo3(get)]
+    fixed_dt: f64,
+    #[pyo3(get)]
+    alpha: f64,
+    #[pyo3(get)]
+    fps: f64,
+}
+
+/// Native core engine runtime managing lifecycle, frame timing, events, and resources.
+#[pyclass(name = "NativeEngine")]
+struct PyNativeEngine {
+    inner: Mutex<Engine>,
+}
+
+#[pymethods]
+impl PyNativeEngine {
+    #[new]
+    #[pyo3(signature = (
+        title = "PYRON",
+        width = 1280,
+        height = 720,
+        vsync = true,
+        fixed_timestep = 1.0 / 60.0,
+        max_delta_time = 0.25,
+        target_fps = None
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        title: &str,
+        width: u32,
+        height: u32,
+        vsync: bool,
+        fixed_timestep: f64,
+        max_delta_time: f64,
+        target_fps: Option<u32>,
+    ) -> PyResult<Self> {
+        let cfg = EngineConfig {
+            title: title.to_string(),
+            width,
+            height,
+            vsync,
+            fixed_timestep,
+            max_delta_time,
+            target_fps,
+        };
+        let engine = Engine::new(cfg).map_err(map_err)?;
+        Ok(Self {
+            inner: Mutex::new(engine),
+        })
+    }
+
+    #[getter]
+    fn title(&self) -> PyResult<String> {
+        Ok(self.lock()?.config().title.clone())
+    }
+
+    #[getter]
+    fn width(&self) -> PyResult<u32> {
+        Ok(self.lock()?.config().width)
+    }
+
+    #[getter]
+    fn height(&self) -> PyResult<u32> {
+        Ok(self.lock()?.config().height)
+    }
+
+    #[getter]
+    fn vsync(&self) -> PyResult<bool> {
+        Ok(self.lock()?.config().vsync)
+    }
+
+    #[getter]
+    fn state(&self) -> PyResult<&'static str> {
+        Ok(self.lock()?.state().as_str())
+    }
+
+    #[getter]
+    fn should_close(&self) -> PyResult<bool> {
+        Ok(self.lock()?.should_close())
+    }
+
+    #[getter]
+    fn frame_count(&self) -> PyResult<u64> {
+        Ok(self.lock()?.frame_count())
+    }
+
+    #[getter]
+    fn elapsed_time(&self) -> PyResult<f64> {
+        Ok(self.lock()?.elapsed_time())
+    }
+
+    #[getter]
+    fn delta_time(&self) -> PyResult<f64> {
+        Ok(self.lock()?.delta_time())
+    }
+
+    #[getter]
+    fn fps(&self) -> PyResult<f64> {
+        Ok(self.lock()?.fps())
+    }
+
+    fn start(&self) -> PyResult<()> {
+        self.lock()?.start().map_err(map_err)
+    }
+
+    fn stop(&self) -> PyResult<()> {
+        self.lock()?.stop().map_err(map_err)
+    }
+
+    fn request_close(&self) -> PyResult<()> {
+        self.lock()?.request_close();
+        Ok(())
+    }
+
+    fn tick(&self) -> PyResult<PyFrameStep> {
+        let step = self.lock()?.tick().map_err(map_err)?;
+        Ok(PyFrameStep {
+            frame_index: step.frame_index,
+            delta_time: step.delta_time,
+            elapsed_time: step.elapsed_time,
+            fixed_steps: step.fixed_steps,
+            fixed_dt: step.fixed_dt,
+            alpha: step.alpha,
+            fps: step.fps,
+        })
+    }
+
+    fn tick_with_dt(&self, dt: f64) -> PyResult<PyFrameStep> {
+        let step = self.lock()?.tick_with_dt(dt).map_err(map_err)?;
+        Ok(PyFrameStep {
+            frame_index: step.frame_index,
+            delta_time: step.delta_time,
+            elapsed_time: step.elapsed_time,
+            fixed_steps: step.fixed_steps,
+            fixed_dt: step.fixed_dt,
+            alpha: step.alpha,
+            fps: step.fps,
+        })
+    }
+
+    fn push_resize_event(&self, width: u32, height: u32) -> PyResult<()> {
+        self.lock()?
+            .push_event(EngineEvent::Resized { width, height });
+        Ok(())
+    }
+
+    fn push_custom_event(&self, payload: String) -> PyResult<()> {
+        self.lock()?.push_event(EngineEvent::Custom(payload));
+        Ok(())
+    }
+
+    fn drain_events(&self) -> PyResult<Vec<EventTuple>> {
+        let events = self.lock()?.drain_events();
+        Ok(events
+            .into_iter()
+            .map(|ev| match ev {
+                EngineEvent::Quit => ("quit".to_string(), None, None, None),
+                EngineEvent::Resized { width, height } => {
+                    ("resized".to_string(), Some(width), Some(height), None)
+                }
+                EngineEvent::Custom(msg) => ("custom".to_string(), None, None, Some(msg)),
+            })
+            .collect())
+    }
+
+    fn register_resource(&self, label: String) -> PyResult<PyResourceHandle> {
+        let handle = self.lock()?.register_resource(label).map_err(map_err)?;
+        Ok(PyResourceHandle { inner: handle })
+    }
+
+    fn get_resource(&self, handle: PyResourceHandle) -> PyResult<String> {
+        self.lock()?
+            .get_resource(handle.inner)
+            .map(str::to_string)
+            .map_err(map_err)
+    }
+
+    fn resource_count(&self) -> PyResult<usize> {
+        Ok(self.lock()?.resource_count())
+    }
+
+    fn shutdown(&self) -> PyResult<()> {
+        self.lock()?.shutdown();
+        Ok(())
+    }
+}
+
+impl PyNativeEngine {
+    fn lock(&self) -> PyResult<std::sync::MutexGuard<'_, Engine>> {
+        self.inner
+            .lock()
+            .map_err(|_| PyronError::new_err("engine lock poisoned"))
+    }
+}
+
+/// Platform-independent native window state wrapper.
+#[pyclass(name = "NativeWindow")]
+struct PyNativeWindow {
+    inner: Mutex<WindowState>,
+}
+
+#[pymethods]
+impl PyNativeWindow {
+    #[new]
+    #[pyo3(signature = (
+        title = "PYRON",
+        width = 1280,
+        height = 720,
+        fullscreen = false,
+        resizable = true,
+        vsync = true,
+        scale_factor = 1.0
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        title: &str,
+        width: u32,
+        height: u32,
+        fullscreen: bool,
+        resizable: bool,
+        vsync: bool,
+        scale_factor: f64,
+    ) -> PyResult<Self> {
+        let cfg = WindowConfig {
+            title: title.to_string(),
+            width,
+            height,
+            fullscreen,
+            resizable,
+            vsync,
+            scale_factor,
+            position: None,
+        };
+        let state = WindowState::new(cfg).map_err(map_err)?;
+        Ok(Self {
+            inner: Mutex::new(state),
+        })
+    }
+
+    #[getter]
+    fn title(&self) -> PyResult<String> {
+        Ok(self.lock()?.title().to_string())
+    }
+
+    fn set_title(&self, title: String) -> PyResult<()> {
+        self.lock()?.set_title(title).map_err(map_err)
+    }
+
+    fn size(&self) -> PyResult<(u32, u32)> {
+        Ok(self.lock()?.size())
+    }
+
+    fn physical_size(&self) -> PyResult<(u32, u32)> {
+        Ok(self.lock()?.physical_size())
+    }
+
+    fn resize(&self, width: u32, height: u32) -> PyResult<()> {
+        self.lock()?.resize(width, height).map_err(map_err)
+    }
+
+    #[getter]
+    fn fullscreen(&self) -> PyResult<bool> {
+        Ok(self.lock()?.is_fullscreen())
+    }
+
+    fn set_fullscreen(&self, fullscreen: bool) -> PyResult<()> {
+        self.lock()?.set_fullscreen(fullscreen);
+        Ok(())
+    }
+
+    #[getter]
+    fn vsync(&self) -> PyResult<bool> {
+        Ok(self.lock()?.is_vsync())
+    }
+
+    fn set_vsync(&self, vsync: bool) -> PyResult<()> {
+        self.lock()?.set_vsync(vsync);
+        Ok(())
+    }
+
+    #[getter]
+    fn scale_factor(&self) -> PyResult<f64> {
+        Ok(self.lock()?.scale_factor())
+    }
+
+    fn set_scale_factor(&self, scale_factor: f64) -> PyResult<()> {
+        self.lock()?.set_scale_factor(scale_factor).map_err(map_err)
+    }
+
+    fn position(&self) -> PyResult<Option<(i32, i32)>> {
+        Ok(self.lock()?.position())
+    }
+
+    fn set_position(&self, x: i32, y: i32) -> PyResult<()> {
+        self.lock()?.set_position(x, y);
+        Ok(())
+    }
+
+    #[getter]
+    fn is_open(&self) -> PyResult<bool> {
+        Ok(self.lock()?.is_open())
+    }
+
+    fn close(&self) -> PyResult<()> {
+        self.lock()?.close();
+        Ok(())
+    }
+}
+
+impl PyNativeWindow {
+    fn lock(&self) -> PyResult<std::sync::MutexGuard<'_, WindowState>> {
+        self.inner
+            .lock()
+            .map_err(|_| PyronError::new_err("window lock poisoned"))
+    }
+}
+
+/// Thread-safe native input state wrapper.
+#[pyclass(name = "NativeInput")]
+struct PyNativeInput {
+    inner: Mutex<InputState>,
+}
+
+#[pymethods]
+impl PyNativeInput {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(InputState::new()),
+        }
+    }
+
+    fn begin_frame(&self) -> PyResult<()> {
+        self.lock()?.begin_frame();
+        Ok(())
+    }
+
+    fn set_key(&self, key: u32, is_down: bool) -> PyResult<()> {
+        self.lock()?.set_key(key, is_down);
+        Ok(())
+    }
+
+    fn is_key_down(&self, key: u32) -> PyResult<bool> {
+        Ok(self.lock()?.is_key_down(key))
+    }
+
+    fn is_key_pressed(&self, key: u32) -> PyResult<bool> {
+        Ok(self.lock()?.is_key_pressed(key))
+    }
+
+    fn is_key_released(&self, key: u32) -> PyResult<bool> {
+        Ok(self.lock()?.is_key_released(key))
+    }
+
+    fn set_mouse_button(&self, button: u32, is_down: bool) -> PyResult<()> {
+        self.lock()?.set_mouse_button(button, is_down);
+        Ok(())
+    }
+
+    fn is_mouse_button_down(&self, button: u32) -> PyResult<bool> {
+        Ok(self.lock()?.is_mouse_button_down(button))
+    }
+
+    fn is_mouse_button_pressed(&self, button: u32) -> PyResult<bool> {
+        Ok(self.lock()?.is_mouse_button_pressed(button))
+    }
+
+    fn is_mouse_button_released(&self, button: u32) -> PyResult<bool> {
+        Ok(self.lock()?.is_mouse_button_released(button))
+    }
+
+    fn set_mouse_position(&self, x: f32, y: f32) -> PyResult<()> {
+        self.lock()?.set_mouse_position(x, y);
+        Ok(())
+    }
+
+    fn mouse_position(&self) -> PyResult<(f32, f32)> {
+        Ok(self.lock()?.mouse_position())
+    }
+
+    fn add_scroll(&self, dx: f32, dy: f32) -> PyResult<()> {
+        self.lock()?.add_scroll(dx, dy);
+        Ok(())
+    }
+
+    fn scroll_delta(&self) -> PyResult<(f32, f32)> {
+        Ok(self.lock()?.scroll_delta())
+    }
+
+    fn bind_action(&self, action: String, keys: Vec<u32>) -> PyResult<()> {
+        self.lock()?.bind_action(action, keys);
+        Ok(())
+    }
+
+    fn is_action_down(&self, action: &str) -> PyResult<bool> {
+        Ok(self.lock()?.is_action_down(action))
+    }
+
+    fn is_action_pressed(&self, action: &str) -> PyResult<bool> {
+        Ok(self.lock()?.is_action_pressed(action))
+    }
+
+    fn clear(&self) -> PyResult<()> {
+        self.lock()?.clear();
+        Ok(())
+    }
+}
+
+impl PyNativeInput {
+    fn lock(&self) -> PyResult<std::sync::MutexGuard<'_, InputState>> {
+        self.inner
+            .lock()
+            .map_err(|_| PyronError::new_err("input lock poisoned"))
+    }
+}
+
+/// Native 2D orthographic camera mirroring raylib's `Camera2D`.
+#[pyclass(name = "NativeCamera2D")]
+#[derive(Debug, Clone, Copy)]
+struct PyNativeCamera2D {
+    inner: Camera2D,
+}
+
+#[pymethods]
+impl PyNativeCamera2D {
+    #[new]
+    #[pyo3(signature = (
+        target = (0.0, 0.0),
+        offset = (0.0, 0.0),
+        rotation_deg = 0.0,
+        zoom = 1.0
+    ))]
+    fn new(target: (f32, f32), offset: (f32, f32), rotation_deg: f32, zoom: f32) -> Self {
+        Self {
+            inner: Camera2D {
+                target,
+                offset,
+                rotation_deg,
+                zoom,
+            },
+        }
+    }
+
+    #[getter]
+    fn target(&self) -> (f32, f32) {
+        self.inner.target
+    }
+
+    #[setter]
+    fn set_target(&mut self, value: (f32, f32)) {
+        self.inner.target = value;
+    }
+
+    #[getter]
+    fn offset(&self) -> (f32, f32) {
+        self.inner.offset
+    }
+
+    #[setter]
+    fn set_offset(&mut self, value: (f32, f32)) {
+        self.inner.offset = value;
+    }
+
+    #[getter]
+    fn rotation_deg(&self) -> f32 {
+        self.inner.rotation_deg
+    }
+
+    #[setter]
+    fn set_rotation_deg(&mut self, value: f32) {
+        self.inner.rotation_deg = value;
+    }
+
+    #[getter]
+    fn zoom(&self) -> f32 {
+        self.inner.zoom
+    }
+
+    #[setter]
+    fn set_zoom(&mut self, value: f32) {
+        self.inner.zoom = value;
+    }
+
+    fn world_to_screen(&self, x: f32, y: f32) -> (f32, f32) {
+        self.inner.world_to_screen(x, y)
+    }
+
+    fn screen_to_world(&self, x: f32, y: f32) -> (f32, f32) {
+        self.inner.screen_to_world(x, y)
+    }
+}
+
+/// Thread-safe batched 2D draw command recorder.
+#[pyclass(name = "NativeDrawBatch2D")]
+struct PyNativeDrawBatch2D {
+    inner: Mutex<DrawBatch2D>,
+}
+
+fn color_from_tuple(c: (u8, u8, u8, u8)) -> Color {
+    Color::from_rgba8(c.0, c.1, c.2, c.3)
+}
+
+#[pymethods]
+impl PyNativeDrawBatch2D {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(DrawBatch2D::new()),
+        }
+    }
+
+    fn begin_frame(&self) -> PyResult<()> {
+        self.lock()?.begin_frame();
+        Ok(())
+    }
+
+    fn clear_background(&self, color: (u8, u8, u8, u8)) -> PyResult<()> {
+        self.lock()?.set_clear_color(color_from_tuple(color));
+        Ok(())
+    }
+
+    fn clear_color(&self) -> PyResult<Option<[f32; 4]>> {
+        Ok(self.lock()?.clear_color().map(Color::to_array))
+    }
+
+    #[pyo3(signature = (x1, y1, x2, y2, color, thickness = 1.0, layer = 0))]
+    #[allow(clippy::too_many_arguments)]
+    fn draw_line(
+        &self,
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        color: (u8, u8, u8, u8),
+        thickness: f32,
+        layer: i32,
+    ) -> PyResult<()> {
+        self.lock()?.push(
+            layer,
+            DrawCommand2D::Line {
+                x1,
+                y1,
+                x2,
+                y2,
+                thickness,
+                color: color_from_tuple(color),
+            },
+        );
+        Ok(())
+    }
+
+    #[pyo3(signature = (x, y, width, height, color, layer = 0))]
+    #[allow(clippy::too_many_arguments)]
+    fn draw_rectangle(
+        &self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        color: (u8, u8, u8, u8),
+        layer: i32,
+    ) -> PyResult<()> {
+        self.lock()?.push(
+            layer,
+            DrawCommand2D::Rectangle {
+                x,
+                y,
+                width,
+                height,
+                color: color_from_tuple(color),
+            },
+        );
+        Ok(())
+    }
+
+    #[pyo3(signature = (cx, cy, radius, color, layer = 0))]
+    fn draw_circle(
+        &self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        color: (u8, u8, u8, u8),
+        layer: i32,
+    ) -> PyResult<()> {
+        self.lock()?.push(
+            layer,
+            DrawCommand2D::Circle {
+                cx,
+                cy,
+                radius,
+                color: color_from_tuple(color),
+            },
+        );
+        Ok(())
+    }
+
+    #[pyo3(signature = (p1, p2, p3, color, layer = 0))]
+    fn draw_triangle(
+        &self,
+        p1: (f32, f32),
+        p2: (f32, f32),
+        p3: (f32, f32),
+        color: (u8, u8, u8, u8),
+        layer: i32,
+    ) -> PyResult<()> {
+        self.lock()?.push(
+            layer,
+            DrawCommand2D::Triangle {
+                p1,
+                p2,
+                p3,
+                color: color_from_tuple(color),
+            },
+        );
+        Ok(())
+    }
+
+    #[pyo3(signature = (text, x, y, font_size, color, layer = 0))]
+    fn draw_text(
+        &self,
+        text: String,
+        x: f32,
+        y: f32,
+        font_size: f32,
+        color: (u8, u8, u8, u8),
+        layer: i32,
+    ) -> PyResult<()> {
+        self.lock()?.push(
+            layer,
+            DrawCommand2D::Text {
+                text,
+                x,
+                y,
+                font_size,
+                color: color_from_tuple(color),
+            },
+        );
+        Ok(())
+    }
+
+    fn sort_by_layer(&self) -> PyResult<()> {
+        self.lock()?.sort_by_layer();
+        Ok(())
+    }
+
+    fn __len__(&self) -> PyResult<usize> {
+        Ok(self.lock()?.len())
+    }
+
+    fn estimated_vertex_count(&self) -> PyResult<usize> {
+        Ok(self.lock()?.estimated_vertex_count())
+    }
+
+    fn command_kinds(&self) -> PyResult<Vec<(&'static str, i32)>> {
+        let guard = self.lock()?;
+        Ok(guard
+            .commands()
+            .iter()
+            .map(|entry| {
+                let kind = match entry.command {
+                    DrawCommand2D::Line { .. } => "line",
+                    DrawCommand2D::Rectangle { .. } => "rectangle",
+                    DrawCommand2D::Circle { .. } => "circle",
+                    DrawCommand2D::Triangle { .. } => "triangle",
+                    DrawCommand2D::Text { .. } => "text",
+                };
+                (kind, entry.layer)
+            })
+            .collect())
+    }
+}
+
+impl PyNativeDrawBatch2D {
+    fn lock(&self) -> PyResult<std::sync::MutexGuard<'_, DrawBatch2D>> {
+        self.inner
+            .lock()
+            .map_err(|_| PyronError::new_err("draw batch lock poisoned"))
+    }
+}
+
+/// Native 3D camera supporting perspective and orthographic projections.
+#[pyclass(name = "NativeCamera3D")]
+#[derive(Debug, Clone, Copy)]
+struct PyNativeCamera3D {
+    inner: Camera3D,
+}
+
+#[pymethods]
+impl PyNativeCamera3D {
+    #[new]
+    #[pyo3(signature = (
+        position = (5.0, 5.0, 5.0),
+        target = (0.0, 0.0, 0.0),
+        up = (0.0, 1.0, 0.0),
+        fovy_deg = 60.0,
+        aspect = 16.0 / 9.0,
+        near = 0.1,
+        far = 1000.0,
+        projection = "perspective"
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        position: (f32, f32, f32),
+        target: (f32, f32, f32),
+        up: (f32, f32, f32),
+        fovy_deg: f32,
+        aspect: f32,
+        near: f32,
+        far: f32,
+        projection: &str,
+    ) -> PyResult<Self> {
+        let proj = match projection {
+            "perspective" => Projection3D::Perspective,
+            "orthographic" => Projection3D::Orthographic,
+            _ => {
+                return Err(InvalidArgumentError::new_err(format!(
+                    "unknown projection '{projection}', expected 'perspective' or 'orthographic'"
+                )));
+            }
+        };
+        Ok(Self {
+            inner: Camera3D {
+                position: [position.0, position.1, position.2],
+                target: [target.0, target.1, target.2],
+                up: [up.0, up.1, up.2],
+                fovy_deg,
+                aspect,
+                near,
+                far,
+                projection: proj,
+            },
+        })
+    }
+
+    fn view_matrix(&self) -> [f32; 16] {
+        self.inner.view_matrix().to_cols_array()
+    }
+
+    fn projection_matrix(&self) -> [f32; 16] {
+        self.inner.projection_matrix().to_cols_array()
+    }
+
+    fn view_projection_matrix(&self) -> [f32; 16] {
+        self.inner.view_projection_matrix().to_cols_array()
+    }
+}
+
+/// Native procedural 3D mesh container.
+#[pyclass(name = "NativeMesh3D")]
+#[derive(Debug, Clone)]
+struct PyNativeMesh3D {
+    inner: Mesh3D,
+}
+
+#[pymethods]
+impl PyNativeMesh3D {
+    #[staticmethod]
+    #[pyo3(signature = (size = (1.0, 1.0, 1.0)))]
+    fn cube(size: (f32, f32, f32)) -> Self {
+        Self {
+            inner: Mesh3D::cube([size.0, size.1, size.2]),
+        }
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (width = 1.0, depth = 1.0))]
+    fn plane(width: f32, depth: f32) -> Self {
+        Self {
+            inner: Mesh3D::plane(width, depth),
+        }
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (radius = 1.0, segments = 16, rings = 8))]
+    fn uv_sphere(radius: f32, segments: u32, rings: u32) -> Self {
+        Self {
+            inner: Mesh3D::uv_sphere(radius, segments, rings),
+        }
+    }
+
+    #[getter]
+    fn vertex_count(&self) -> usize {
+        self.inner.vertex_count()
+    }
+
+    #[getter]
+    fn triangle_count(&self) -> usize {
+        self.inner.triangle_count()
+    }
+}
+
+/// Thread-safe 3D draw command batch recorder.
+#[pyclass(name = "NativeDrawBatch3D")]
+struct PyNativeDrawBatch3D {
+    inner: Mutex<DrawBatch3D>,
+}
+
+#[pymethods]
+impl PyNativeDrawBatch3D {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(DrawBatch3D::new()),
+        }
+    }
+
+    fn begin(&self, camera: PyNativeCamera3D) -> PyResult<()> {
+        self.lock()?.begin(camera.inner);
+        Ok(())
+    }
+
+    fn end(&self) -> PyResult<()> {
+        self.lock()?.end();
+        Ok(())
+    }
+
+    fn is_active(&self) -> PyResult<bool> {
+        Ok(self.lock()?.active_camera().is_some())
+    }
+
+    fn draw_cube(
+        &self,
+        position: (f32, f32, f32),
+        size: (f32, f32, f32),
+        color: (u8, u8, u8, u8),
+    ) -> PyResult<()> {
+        self.lock()?.push(DrawCommand3D::Cube {
+            position: [position.0, position.1, position.2],
+            size: [size.0, size.1, size.2],
+            color: color_from_tuple(color),
+        });
+        Ok(())
+    }
+
+    fn draw_grid(&self, slices: u32, spacing: f32) -> PyResult<()> {
+        self.lock()?.push(DrawCommand3D::Grid { slices, spacing });
+        Ok(())
+    }
+
+    fn __len__(&self) -> PyResult<usize> {
+        Ok(self.lock()?.len())
+    }
+
+    fn command_kinds(&self) -> PyResult<Vec<&'static str>> {
+        let guard = self.lock()?;
+        Ok(guard
+            .commands()
+            .iter()
+            .map(|cmd| match cmd {
+                DrawCommand3D::Cube { .. } => "cube",
+                DrawCommand3D::Grid { .. } => "grid",
+            })
+            .collect())
+    }
+}
+
+impl PyNativeDrawBatch3D {
+    fn lock(&self) -> PyResult<std::sync::MutexGuard<'_, DrawBatch3D>> {
+        self.inner
+            .lock()
+            .map_err(|_| PyronError::new_err("3D draw batch lock poisoned"))
+    }
+}
+
+/// Opaque generational ECS entity handle.
+#[pyclass(name = "Entity", frozen, eq, hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct PyEntity {
+    inner: CoreEntity,
+}
+
+#[pymethods]
+impl PyEntity {
+    #[getter]
+    fn index(&self) -> u32 {
+        self.inner.index
+    }
+
+    #[getter]
+    fn generation(&self) -> u32 {
+        self.inner.generation
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "Entity(index={}, generation={})",
+            self.inner.index, self.inner.generation
+        )
+    }
+}
+
+/// Thread-safe native ECS world backing `pyron.Scene`.
+#[pyclass(name = "NativeWorld")]
+struct PyNativeWorld {
+    inner: Mutex<World>,
+}
+
+#[pymethods]
+impl PyNativeWorld {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(World::new()),
+        }
+    }
+
+    #[pyo3(signature = (tag = None))]
+    fn spawn(&self, tag: Option<String>) -> PyResult<PyEntity> {
+        let entity = self.lock()?.spawn(tag);
+        Ok(PyEntity { inner: entity })
+    }
+
+    fn despawn(&self, entity: PyEntity) -> PyResult<()> {
+        self.lock()?.despawn(entity.inner).map_err(map_err)
+    }
+
+    fn is_alive(&self, entity: PyEntity) -> PyResult<bool> {
+        Ok(self.lock()?.is_alive(entity.inner))
+    }
+
+    fn entity_count(&self) -> PyResult<usize> {
+        Ok(self.lock()?.entity_count())
+    }
+
+    fn set_tag(&self, entity: PyEntity, tag: Option<String>) -> PyResult<()> {
+        self.lock()?.set_tag(entity.inner, tag).map_err(map_err)
+    }
+
+    fn tag(&self, entity: PyEntity) -> PyResult<Option<String>> {
+        Ok(self
+            .lock()?
+            .tag(entity.inner)
+            .map_err(map_err)?
+            .map(str::to_string))
+    }
+
+    fn set_transform(
+        &self,
+        entity: PyEntity,
+        position: (f32, f32, f32),
+        rotation: (f32, f32, f32),
+        scale: (f32, f32, f32),
+    ) -> PyResult<()> {
+        self.lock()?
+            .set_transform(
+                entity.inner,
+                Transform {
+                    position: [position.0, position.1, position.2],
+                    rotation: [rotation.0, rotation.1, rotation.2],
+                    scale: [scale.0, scale.1, scale.2],
+                },
+            )
+            .map_err(map_err)
+    }
+
+    fn position(&self, entity: PyEntity) -> PyResult<[f32; 3]> {
+        Ok(self
+            .lock()?
+            .transform(entity.inner)
+            .map_err(map_err)?
+            .position)
+    }
+
+    fn world_position(&self, entity: PyEntity) -> PyResult<[f32; 3]> {
+        self.lock()?.world_position(entity.inner).map_err(map_err)
+    }
+
+    fn set_parent(&self, entity: PyEntity, parent: Option<PyEntity>) -> PyResult<()> {
+        self.lock()?
+            .set_parent(entity.inner, parent.map(|p| p.inner))
+            .map_err(map_err)
+    }
+
+    fn set_component(&self, entity: PyEntity, name: String, value: String) -> PyResult<()> {
+        self.lock()?
+            .set_component(entity.inner, name, value)
+            .map_err(map_err)
+    }
+
+    fn get_component(&self, entity: PyEntity, name: &str) -> PyResult<Option<String>> {
+        Ok(self
+            .lock()?
+            .get_component(entity.inner, name)
+            .map_err(map_err)?
+            .map(str::to_string))
+    }
+
+    fn find_by_tag(&self, tag: &str) -> PyResult<Vec<PyEntity>> {
+        Ok(self
+            .lock()?
+            .find_by_tag(tag)
+            .into_iter()
+            .map(|inner| PyEntity { inner })
+            .collect())
+    }
+
+    fn clear(&self) -> PyResult<()> {
+        self.lock()?.clear();
+        Ok(())
+    }
+}
+
+impl PyNativeWorld {
+    fn lock(&self) -> PyResult<std::sync::MutexGuard<'_, World>> {
+        self.inner
+            .lock()
+            .map_err(|_| PyronError::new_err("ECS world lock poisoned"))
+    }
+}
+
+/// Thread-safe fixed-timestep 3D physics world.
+#[pyclass(name = "NativePhysicsWorld3D")]
+struct PyNativePhysicsWorld3D {
+    inner: Mutex<PhysicsWorld3D>,
+}
+
+#[pymethods]
+impl PyNativePhysicsWorld3D {
+    #[new]
+    #[pyo3(signature = (gravity = (0.0, -9.81, 0.0), floor_y = 0.0))]
+    fn new(gravity: (f32, f32, f32), floor_y: Option<f32>) -> Self {
+        Self {
+            inner: Mutex::new(PhysicsWorld3D::new(
+                [gravity.0, gravity.1, gravity.2],
+                floor_y,
+            )),
+        }
+    }
+
+    #[pyo3(signature = (position, body_type = "dynamic", radius = 1.0, mass = 1.0, restitution = 0.5))]
+    fn add_body(
+        &self,
+        position: (f32, f32, f32),
+        body_type: &str,
+        radius: f32,
+        mass: f32,
+        restitution: f32,
+    ) -> PyResult<u64> {
+        let bt = match body_type {
+            "dynamic" => BodyType::Dynamic,
+            "static" => BodyType::Static,
+            _ => {
+                return Err(InvalidArgumentError::new_err(format!(
+                    "unknown body_type '{body_type}', expected 'dynamic' or 'static'"
+                )));
+            }
+        };
+        self.lock()?
+            .add_body(
+                bt,
+                [position.0, position.1, position.2],
+                radius,
+                mass,
+                restitution,
+            )
+            .map_err(map_err)
+    }
+
+    fn body_position(&self, id: u64) -> PyResult<[f32; 3]> {
+        Ok(self.lock()?.get_body(id).map_err(map_err)?.position)
+    }
+
+    fn body_count(&self) -> PyResult<usize> {
+        Ok(self.lock()?.body_count())
+    }
+
+    fn step(&self, py: Python<'_>, dt: f32) -> PyResult<()> {
+        py.allow_threads(|| {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| PyronError::new_err("physics lock poisoned"))?;
+            guard.step(dt).map_err(map_err)
+        })
+    }
+
+    fn raycast(
+        &self,
+        origin: (f32, f32, f32),
+        direction: (f32, f32, f32),
+    ) -> PyResult<Option<(u64, f32)>> {
+        Ok(self.lock()?.raycast(
+            [origin.0, origin.1, origin.2],
+            [direction.0, direction.1, direction.2],
+        ))
+    }
+}
+
+impl PyNativePhysicsWorld3D {
+    fn lock(&self) -> PyResult<std::sync::MutexGuard<'_, PhysicsWorld3D>> {
+        self.inner
+            .lock()
+            .map_err(|_| PyronError::new_err("physics lock poisoned"))
+    }
+}
+
+/// Thread-safe native audio mixer managing clips, channels, and 3D spatial attenuation.
+#[pyclass(name = "NativeAudioMixer")]
+struct PyNativeAudioMixer {
+    inner: Mutex<AudioMixer>,
+}
+
+#[pymethods]
+impl PyNativeAudioMixer {
+    #[new]
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(AudioMixer::new()),
+        }
+    }
+
+    #[getter]
+    fn master_volume(&self) -> PyResult<f32> {
+        Ok(self.lock()?.master_volume())
+    }
+
+    #[setter]
+    fn set_master_volume(&self, volume: f32) -> PyResult<()> {
+        self.lock()?.set_master_volume(volume);
+        Ok(())
+    }
+
+    fn set_listener_position(&self, pos: (f32, f32, f32)) -> PyResult<()> {
+        self.lock()?.set_listener_position([pos.0, pos.1, pos.2]);
+        Ok(())
+    }
+
+    #[pyo3(signature = (name, sample_rate = 48000, channels = 2, duration_secs = 0.0))]
+    fn register_sound(
+        &self,
+        name: String,
+        sample_rate: u32,
+        channels: u16,
+        duration_secs: f32,
+    ) -> PyResult<u64> {
+        self.lock()?
+            .register_sound(name, sample_rate, channels, duration_secs)
+            .map_err(map_err)
+    }
+
+    #[pyo3(signature = (sound_id, volume = 1.0, pitch = 1.0, looping = false, position = None))]
+    fn play(
+        &self,
+        sound_id: u64,
+        volume: f32,
+        pitch: f32,
+        looping: bool,
+        position: Option<(f32, f32, f32)>,
+    ) -> PyResult<u64> {
+        let pos = position.map(|p| [p.0, p.1, p.2]);
+        self.lock()?
+            .play(sound_id, volume, pitch, looping, pos)
+            .map_err(map_err)
+    }
+
+    fn stop(&self, channel_id: u64) -> PyResult<()> {
+        self.lock()?.stop(channel_id).map_err(map_err)
+    }
+
+    fn stop_all(&self) -> PyResult<()> {
+        self.lock()?.stop_all();
+        Ok(())
+    }
+
+    fn active_channel_count(&self) -> PyResult<usize> {
+        Ok(self.lock()?.active_channel_count())
+    }
+
+    fn spatial_gain(&self, source_pos: (f32, f32, f32), max_distance: f32) -> PyResult<f32> {
+        Ok(self
+            .lock()?
+            .spatial_gain([source_pos.0, source_pos.1, source_pos.2], max_distance))
+    }
+}
+
+impl PyNativeAudioMixer {
+    fn lock(&self) -> PyResult<std::sync::MutexGuard<'_, AudioMixer>> {
+        self.inner
+            .lock()
+            .map_err(|_| PyronError::new_err("audio mixer lock poisoned"))
+    }
+}
+
+/// Native frame-based 2D sprite animation player.
+#[pyclass(name = "NativeSpriteAnimation")]
+struct PyNativeSpriteAnimation {
+    inner: Mutex<SpriteAnimation>,
+}
+
+#[pymethods]
+impl PyNativeSpriteAnimation {
+    #[new]
+    #[pyo3(signature = (frames, fps = 12.0, looping = true))]
+    fn new(frames: Vec<u32>, fps: f32, looping: bool) -> PyResult<Self> {
+        let anim = SpriteAnimation::new(frames, fps, looping).map_err(map_err)?;
+        Ok(Self {
+            inner: Mutex::new(anim),
+        })
+    }
+
+    fn update(&self, dt: f32) -> PyResult<()> {
+        self.lock()?.update(dt);
+        Ok(())
+    }
+
+    fn current_frame(&self) -> PyResult<u32> {
+        Ok(self.lock()?.current_frame())
+    }
+
+    fn is_finished(&self) -> PyResult<bool> {
+        Ok(self.lock()?.is_finished())
+    }
+
+    fn reset(&self) -> PyResult<()> {
+        self.lock()?.reset();
+        Ok(())
+    }
+}
+
+impl PyNativeSpriteAnimation {
+    fn lock(&self) -> PyResult<std::sync::MutexGuard<'_, SpriteAnimation>> {
+        self.inner
+            .lock()
+            .map_err(|_| PyronError::new_err("sprite animation lock poisoned"))
+    }
+}
+
+/// Native scalar keyframe track with linear interpolation.
+#[pyclass(name = "NativeKeyframeTrack")]
+struct PyNativeKeyframeTrack {
+    inner: KeyframeTrack,
+}
+
+#[pymethods]
+impl PyNativeKeyframeTrack {
+    #[new]
+    fn new(keys: Vec<(f32, f32)>) -> PyResult<Self> {
+        Ok(Self {
+            inner: KeyframeTrack::new(keys).map_err(map_err)?,
+        })
+    }
+
+    #[getter]
+    fn duration(&self) -> f32 {
+        self.inner.duration()
+    }
+
+    fn sample(&self, time: f32) -> f32 {
+        self.inner.sample(time)
+    }
+}
+
+#[pyfunction]
+fn aabb2d_intersects(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
+    pyron_physics::aabb2d_intersects(a, b)
+}
+
+#[pyfunction]
+fn circle2d_intersects(a: (f32, f32, f32), b: (f32, f32, f32)) -> bool {
+    pyron_physics::circle2d_intersects(a, b)
+}
+
+/// Returns the version string of the compiled native Rust engine.
+#[pyfunction]
+fn native_version() -> &'static str {
+    pyron_core::engine_version()
+}
+
+/// Returns the native binding ABI version number.
+#[pyfunction]
+fn native_abi_version() -> u32 {
+    pyron_core::native_abi_version()
+}
+
+/// Verifies that the Python package version is compatible with the native engine.
+#[pyfunction]
+fn check_version_compatibility(python_version: &str) -> PyResult<()> {
+    pyron_core::check_version_compatibility(python_version).map_err(map_err)
+}
+
+/// Returns a dictionary describing the compiled native backend.
+#[pyfunction]
+fn get_backend_info(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    let info = pyron_core::backend_info();
+    let dict = PyDict::new(py);
+    dict.set_item("engine_version", info.engine_version)?;
+    dict.set_item("abi_version", info.abi_version)?;
+    dict.set_item("target_arch", info.target_arch)?;
+    dict.set_item("target_os", info.target_os)?;
+    dict.set_item("profile", info.profile)?;
+    dict.set_item("is_shutdown", SHUTDOWN_FLAG.load(Ordering::SeqCst))?;
+    Ok(dict)
+}
+
+/// Probes the host Vulkan 1.3+ GPU capabilities and cleanly shuts down the test context.
+#[pyfunction]
+#[pyo3(signature = (request_validation = true))]
+fn probe_vulkan(py: Python<'_>, request_validation: bool) -> PyResult<Bound<'_, PyDict>> {
+    let info = py
+        .allow_threads(|| pyron_vulkan::probe_vulkan(request_validation))
+        .map_err(map_err)?;
+    let dict = PyDict::new(py);
+    dict.set_item("device_name", info.device_name)?;
+    dict.set_item("device_type", info.device_type)?;
+    dict.set_item(
+        "api_version",
+        format!(
+            "{}.{}.{}",
+            info.api_version.0, info.api_version.1, info.api_version.2
+        ),
+    )?;
+    dict.set_item("graphics_queue_family", info.graphics_queue_family)?;
+    dict.set_item("compute_queue_family", info.compute_queue_family)?;
+    dict.set_item("transfer_queue_family", info.transfer_queue_family)?;
+    dict.set_item(
+        "supports_dynamic_rendering",
+        info.supports_dynamic_rendering,
+    )?;
+    dict.set_item("supports_synchronization2", info.supports_synchronization2)?;
+    dict.set_item(
+        "supports_timeline_semaphores",
+        info.supports_timeline_semaphores,
+    )?;
+    dict.set_item(
+        "supports_descriptor_indexing",
+        info.supports_descriptor_indexing,
+    )?;
+    dict.set_item("validation_enabled", info.validation_enabled)?;
+    Ok(dict)
+}
+
+/// Allocates a real Vulkan GPU buffer, uploads `payload`, reads it back, and verifies cleanup.
+#[pyfunction]
+#[pyo3(signature = (payload, request_validation = true))]
+fn probe_vulkan_buffers(
+    py: Python<'_>,
+    payload: Vec<u8>,
+    request_validation: bool,
+) -> PyResult<Bound<'_, PyDict>> {
+    let res = py
+        .allow_threads(|| pyron_vulkan::probe_vulkan_buffers(&payload, request_validation))
+        .map_err(map_err)?;
+    let dict = PyDict::new(py);
+    dict.set_item("bytes_verified", res.bytes_verified)?;
+    dict.set_item("total_allocations", res.total_allocations)?;
+    dict.set_item(
+        "live_allocations_after_cleanup",
+        res.live_allocations_after_cleanup,
+    )?;
+    dict.set_item("live_bytes_after_cleanup", res.live_bytes_after_cleanup)?;
+    dict.set_item("roundtrip_ok", res.roundtrip_ok)?;
+    Ok(dict)
+}
+
+/// Transforms a batch of 2D `(x, y)` points in native Rust with the GIL released.
+#[pyfunction]
+fn transform_points_2d(
+    py: Python<'_>,
+    points: Vec<(f32, f32)>,
+    offset: (f32, f32),
+    scale: (f32, f32),
+) -> Vec<(f32, f32)> {
+    py.allow_threads(|| batch::transform_points_2d(&points, offset, scale))
+}
+
+/// Sums any Python buffer-protocol object containing `f32` values, releasing the GIL during math.
+#[pyfunction]
+fn sum_f32_buffer(py: Python<'_>, buffer: &Bound<'_, PyAny>) -> PyResult<f64> {
+    let py_buf = PyBuffer::<f32>::get(buffer).map_err(|e| {
+        InvalidArgumentError::new_err(format!("expected a float32 buffer object: {e}"))
+    })?;
+    let values = py_buf.to_vec(py).map_err(|e| {
+        InvalidArgumentError::new_err(format!("failed to read float32 buffer: {e}"))
+    })?;
+    Ok(py.allow_threads(|| batch::sum_f32_slice(&values)))
+}
+
+#[pyfunction]
+fn shutdown() {
+    SHUTDOWN_FLAG.store(true, Ordering::SeqCst);
+}
+
+#[pyfunction]
+fn is_shutdown() -> bool {
+    SHUTDOWN_FLAG.load(Ordering::SeqCst)
+}
+
+#[pyfunction]
+fn _reset_shutdown_for_tests() {
+    SHUTDOWN_FLAG.store(false, Ordering::SeqCst);
+}
+
+#[pymodule]
+fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("PyronError", py.get_type::<PyronError>())?;
+    m.add(
+        "InvalidArgumentError",
+        py.get_type::<InvalidArgumentError>(),
+    )?;
+    m.add(
+        "ResourceNotFoundError",
+        py.get_type::<ResourceNotFoundError>(),
+    )?;
+    m.add(
+        "VersionMismatchError",
+        py.get_type::<VersionMismatchError>(),
+    )?;
+    m.add("EngineStateError", py.get_type::<EngineStateError>())?;
+
+    m.add_class::<PyResourceHandle>()?;
+    m.add_class::<PyResourceRegistry>()?;
+    m.add_class::<PyFrameStep>()?;
+    m.add_class::<PyNativeEngine>()?;
+    m.add_class::<PyNativeWindow>()?;
+    m.add_class::<PyNativeInput>()?;
+    m.add_class::<PyNativeCamera2D>()?;
+    m.add_class::<PyNativeDrawBatch2D>()?;
+    m.add_class::<PyNativeCamera3D>()?;
+    m.add_class::<PyNativeMesh3D>()?;
+    m.add_class::<PyNativeDrawBatch3D>()?;
+    m.add_class::<PyEntity>()?;
+    m.add_class::<PyNativeWorld>()?;
+    m.add_class::<PyNativePhysicsWorld3D>()?;
+    m.add_class::<PyNativeAudioMixer>()?;
+    m.add_class::<PyNativeSpriteAnimation>()?;
+    m.add_class::<PyNativeKeyframeTrack>()?;
+
+    m.add_function(wrap_pyfunction!(aabb2d_intersects, m)?)?;
+    m.add_function(wrap_pyfunction!(circle2d_intersects, m)?)?;
+
+    m.add_function(wrap_pyfunction!(native_version, m)?)?;
+    m.add_function(wrap_pyfunction!(native_abi_version, m)?)?;
+    m.add_function(wrap_pyfunction!(check_version_compatibility, m)?)?;
+    m.add_function(wrap_pyfunction!(get_backend_info, m)?)?;
+    m.add_function(wrap_pyfunction!(probe_vulkan, m)?)?;
+    m.add_function(wrap_pyfunction!(probe_vulkan_buffers, m)?)?;
+    m.add_function(wrap_pyfunction!(transform_points_2d, m)?)?;
+    m.add_function(wrap_pyfunction!(sum_f32_buffer, m)?)?;
+    m.add_function(wrap_pyfunction!(shutdown, m)?)?;
+    m.add_function(wrap_pyfunction!(is_shutdown, m)?)?;
+    m.add_function(wrap_pyfunction!(_reset_shutdown_for_tests, m)?)?;
+    Ok(())
+}

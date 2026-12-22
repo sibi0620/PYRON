@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = [
+    "native/rust/crates/pyron-core",
+    "native/rust/crates/pyron-window",
+    "native/rust/crates/pyron-input",
+    "native/rust/crates/pyron-vulkan",
+    "native/rust/crates/pyron-renderer",
+    "native/rust/crates/pyron-2d",
+    "native/rust/crates/pyron-3d",
+    "native/rust/crates/pyron-ecs",
+    "native/rust/crates/pyron-physics",
+    "native/rust/crates/pyron-audio",
+    "native/rust/crates/pyron-animation",
+    "native/rust/crates/pyron-python",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.78"
+
+[workspace.dependencies]
+ash = "0.38"
+glam = "0.29"
+pyo3 = { version = "0.24" }
+pyron-core = { path = "native/rust/crates/pyron-core" }
+pyron-window = { path = "native/rust/crates/pyron-window" }
+pyron-input = { path = "native/rust/crates/pyron-input" }
+pyron-vulkan = { path = "native/rust/crates/pyron-vulkan" }
+pyron-renderer = { path = "native/rust/crates/pyron-renderer" }
+pyron-2d = { path = "native/rust/crates/pyron-2d" }
+pyron-3d = { path = "native/rust/crates/pyron-3d" }
+pyron-ecs = { path = "native/rust/crates/pyron-ecs" }
+pyron-physics = { path = "native/rust/crates/pyron-physics" }
+pyron-audio = { path = "native/rust/crates/pyron-audio" }
+pyron-animation = { path = "native/rust/crates/pyron-animation" }

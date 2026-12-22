@@ -1,0 +1,9 @@
+[package]
+name = "pyron-input"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Keyboard, mouse, and action-mapping input state for PYRON."
+
+[dependencies]

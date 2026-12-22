@@ -259,6 +259,7 @@ struct Renderer2D {
     pipeline: QuadPipeline,
     framebuffers: Vec<vk::Framebuffer>,
     vertex_buffers: Vec<GpuBuffer>,
+    scratch_vertices: Vec<Vertex2D>,
     mem_tracker: MemoryTracker,
     command_pool: vk::CommandPool,
     command_buffers: Vec<vk::CommandBuffer>,
@@ -306,7 +307,7 @@ impl Renderer2D {
             (MAX_RECTS_PER_FRAME * VERTS_PER_RECT * std::mem::size_of::<Vertex2D>()) as u64;
         let mut vertex_buffers = Vec::with_capacity(MAX_FRAMES_IN_FLIGHT);
         for _ in 0..MAX_FRAMES_IN_FLIGHT {
-            vertex_buffers.push(GpuBuffer::new_host_visible(
+            vertex_buffers.push(GpuBuffer::new_host_visible_mapped(
                 &device,
                 vb_bytes,
                 BufferUsage::Vertex,
@@ -358,6 +359,7 @@ impl Renderer2D {
             pipeline,
             framebuffers,
             vertex_buffers,
+            scratch_vertices: Vec::with_capacity(MAX_RECTS_PER_FRAME * VERTS_PER_RECT),
             mem_tracker,
             command_pool,
             command_buffers,
@@ -460,52 +462,51 @@ impl Renderer2D {
                 .map_err(|e| PyronError::Internal(format!("reset_fences failed: {e}")))?;
         }
 
-        // Tessellate rects into interleaved vertices and upload to this frame's GPU buffer.
+        // Reuse pre-allocated scratch vertex buffer to eliminate per-frame allocations.
         let rect_count = rects.len().min(MAX_RECTS_PER_FRAME);
-        let mut vertices = Vec::with_capacity(rect_count * VERTS_PER_RECT);
+        self.scratch_vertices.clear();
         for r in &rects[..rect_count] {
             let x0 = r.x;
             let y0 = r.y;
             let x1 = r.x + r.w;
             let y1 = r.y + r.h;
             let c = r.color;
-            vertices.push(Vertex2D {
-                pos: [x0, y0],
-                color: c,
-            });
-            vertices.push(Vertex2D {
-                pos: [x1, y0],
-                color: c,
-            });
-            vertices.push(Vertex2D {
-                pos: [x1, y1],
-                color: c,
-            });
-            vertices.push(Vertex2D {
-                pos: [x0, y0],
-                color: c,
-            });
-            vertices.push(Vertex2D {
-                pos: [x1, y1],
-                color: c,
-            });
-            vertices.push(Vertex2D {
-                pos: [x0, y1],
-                color: c,
-            });
+            self.scratch_vertices.extend_from_slice(&[
+                Vertex2D {
+                    pos: [x0, y0],
+                    color: c,
+                },
+                Vertex2D {
+                    pos: [x1, y0],
+                    color: c,
+                },
+                Vertex2D {
+                    pos: [x1, y1],
+                    color: c,
+                },
+                Vertex2D {
+                    pos: [x0, y0],
+                    color: c,
+                },
+                Vertex2D {
+                    pos: [x1, y1],
+                    color: c,
+                },
+                Vertex2D {
+                    pos: [x0, y1],
+                    color: c,
+                },
+            ]);
         }
 
-        let vb_bytes: &[u8] = if vertices.is_empty() {
-            &[]
-        } else {
-            unsafe {
+        let vert_count = self.scratch_vertices.len();
+        if vert_count > 0 {
+            let vb_bytes = unsafe {
                 std::slice::from_raw_parts(
-                    vertices.as_ptr().cast::<u8>(),
-                    vertices.len() * std::mem::size_of::<Vertex2D>(),
+                    self.scratch_vertices.as_ptr().cast::<u8>(),
+                    vert_count * std::mem::size_of::<Vertex2D>(),
                 )
-            }
-        };
-        if !vb_bytes.is_empty() {
+            };
             self.vertex_buffers[frame].upload_bytes(&self.device, vb_bytes)?;
         }
 
@@ -538,12 +539,8 @@ impl Renderer2D {
                 .clear_values(&clear_vals);
 
             dev.cmd_begin_render_pass(cmd, &rp_begin, vk::SubpassContents::INLINE);
-            if !vertices.is_empty() {
-                dev.cmd_bind_pipeline(
-                    cmd,
-                    vk::PipelineBindPoint::GRAPHICS,
-                    self.pipeline.pipeline,
-                );
+            if vert_count > 0 {
+                dev.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipeline.pipeline);
                 dev.cmd_set_viewport(
                     cmd,
                     0,
@@ -572,7 +569,7 @@ impl Renderer2D {
                     push_bytes,
                 );
                 dev.cmd_bind_vertex_buffers(cmd, 0, &[self.vertex_buffers[frame].handle()], &[0]);
-                dev.cmd_draw(cmd, vertices.len() as u32, 1, 0, 0);
+                dev.cmd_draw(cmd, vert_count as u32, 1, 0, 0);
             }
             dev.cmd_end_render_pass(cmd);
             dev.end_command_buffer(cmd)

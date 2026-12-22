@@ -43,7 +43,12 @@ pub struct GpuBuffer {
     size: u64,
     usage: BufferUsage,
     host_visible: bool,
+    mapped_ptr: Option<*mut u8>,
 }
+
+// SAFETY: Access to `mapped_ptr` is strictly synchronized by owning `&self`/`&mut self`
+// and Vulkan frame fences.
+unsafe impl Send for GpuBuffer {}
 
 impl GpuBuffer {
     /// Allocates a host-visible, host-coherent GPU buffer suitable for direct CPU upload/readback.
@@ -52,6 +57,26 @@ impl GpuBuffer {
         size: u64,
         usage: BufferUsage,
         tracker: &MemoryTracker,
+    ) -> PyronResult<Self> {
+        Self::new_host_visible_inner(device, size, usage, tracker, false)
+    }
+
+    /// Allocates a persistently mapped host-visible GPU buffer to avoid per-frame map/unmap calls.
+    pub fn new_host_visible_mapped(
+        device: &VulkanDevice,
+        size: u64,
+        usage: BufferUsage,
+        tracker: &MemoryTracker,
+    ) -> PyronResult<Self> {
+        Self::new_host_visible_inner(device, size, usage, tracker, true)
+    }
+
+    fn new_host_visible_inner(
+        device: &VulkanDevice,
+        size: u64,
+        usage: BufferUsage,
+        tracker: &MemoryTracker,
+        persistent_map: bool,
     ) -> PyronResult<Self> {
         if size == 0 {
             return Err(PyronError::InvalidArgument(
@@ -112,6 +137,15 @@ impl GpuBuffer {
             )));
         }
 
+        let mapped_ptr = if persistent_map {
+            // SAFETY: Memory is host-visible and host-coherent; kept mapped until `destroy()`.
+            let ptr = unsafe { dev.map_memory(memory, 0, size, vk::MemoryMapFlags::empty()) }
+                .map_err(|e| PyronError::Internal(format!("vkMapMemory failed: {e}")))?;
+            Some(ptr.cast::<u8>())
+        } else {
+            None
+        };
+
         tracker.record_alloc(reqs.size);
 
         Ok(Self {
@@ -120,6 +154,7 @@ impl GpuBuffer {
             size,
             usage,
             host_visible: true,
+            mapped_ptr,
         })
     }
 
@@ -150,6 +185,14 @@ impl GpuBuffer {
             )));
         }
         if data.is_empty() {
+            return Ok(());
+        }
+
+        if let Some(ptr) = self.mapped_ptr {
+            // SAFETY: Buffer is persistently mapped and `data.len() <= self.size`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
+            }
             return Ok(());
         }
 
@@ -205,6 +248,9 @@ impl GpuBuffer {
         let dev = device.handle();
         // SAFETY: `self` owns both buffer and memory; querying requirements gives allocated size.
         unsafe {
+            if self.mapped_ptr.is_some() {
+                dev.unmap_memory(self.memory);
+            }
             let reqs = dev.get_buffer_memory_requirements(self.buffer);
             dev.destroy_buffer(self.buffer, None);
             dev.free_memory(self.memory, None);

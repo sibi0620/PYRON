@@ -588,8 +588,9 @@ impl Renderer2D {
 
         let cmd = self.command_buffers[frame];
         let extent = self.swapchain.extent();
-        let screen_size = [extent.width as f32, extent.height as f32];
-        let push_bytes = bytemuck::bytes_of(&screen_size);
+        let scale = window.scale_factor().max(1.0) as f32;
+        let logical_size = [extent.width as f32 / scale, extent.height as f32 / scale];
+        let push_bytes = bytemuck::bytes_of(&logical_size);
 
         unsafe {
             dev.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())
@@ -644,12 +645,12 @@ impl Renderer2D {
             }
             if !sprites.is_empty() {
                 if let Some(sp) = &self.sprite_pipeline {
-                    sp.upload_and_draw(&self.device, cmd, extent, frame, sprites)?;
+                    sp.upload_and_draw(&self.device, cmd, extent, logical_size, frame, sprites)?;
                 }
             }
             if glyph_count > 0 {
                 if let Some(tp) = &self.text_pipeline {
-                    tp.record_draw(&self.device, cmd, extent, frame, glyph_count);
+                    tp.record_draw(&self.device, cmd, extent, logical_size, frame, glyph_count);
                 }
             }
             dev.cmd_end_render_pass(cmd);
@@ -1066,8 +1067,13 @@ impl ApplicationHandler for EasyWindowState {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.mouse_x = position.x as f32;
-                self.mouse_y = position.y as f32;
+                let scale = self
+                    .window
+                    .as_ref()
+                    .map(|w| w.scale_factor().max(1.0))
+                    .unwrap_or(1.0);
+                self.mouse_x = (position.x / scale) as f32;
+                self.mouse_y = (position.y / scale) as f32;
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let name = match button {
@@ -1400,7 +1406,7 @@ impl InteractiveWindow2D {
         self.state
             .window
             .as_ref()
-            .map(|w| w.inner_size().width)
+            .map(|w| (w.inner_size().width as f64 / w.scale_factor().max(1.0)).round() as u32)
             .unwrap_or(self.state.width)
     }
 
@@ -1408,7 +1414,7 @@ impl InteractiveWindow2D {
         self.state
             .window
             .as_ref()
-            .map(|w| w.inner_size().height)
+            .map(|w| (w.inner_size().height as f64 / w.scale_factor().max(1.0)).round() as u32)
             .unwrap_or(self.state.height)
     }
 

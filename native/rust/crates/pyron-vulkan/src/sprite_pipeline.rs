@@ -234,6 +234,7 @@ impl SpritePipeline {
         device: &VulkanDevice,
         cmd: vk::CommandBuffer,
         extent: vk::Extent2D,
+        logical_size: [f32; 2],
         frame: usize,
         draws: &[(u32, GlyphInstance)],
     ) -> PyronResult<()> {
@@ -245,8 +246,7 @@ impl SpritePipeline {
         self.buffers[frame].upload_bytes(device, bytemuck::cast_slice(&instances))?;
 
         let dev = device.handle();
-        let screen_size = [extent.width as f32, extent.height as f32];
-        let push_bytes = bytemuck::bytes_of(&screen_size);
+        let push_bytes = bytemuck::bytes_of(&logical_size);
 
         unsafe {
             dev.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipeline);

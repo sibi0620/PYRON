@@ -256,6 +256,7 @@ impl TextPipeline {
         device: &VulkanDevice,
         cmd: vk::CommandBuffer,
         extent: vk::Extent2D,
+        logical_size: [f32; 2],
         frame: usize,
         glyph_count: u32,
     ) {
@@ -263,8 +264,7 @@ impl TextPipeline {
             return;
         }
         let dev = device.handle();
-        let screen_size = [extent.width as f32, extent.height as f32];
-        let push_bytes = bytemuck::bytes_of(&screen_size);
+        let push_bytes = bytemuck::bytes_of(&logical_size);
         unsafe {
             dev.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipeline);
             dev.cmd_set_viewport(

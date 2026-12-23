@@ -70,6 +70,7 @@ mouse_pos = _native.mouse_pos
 mouse_down = _native.mouse_down
 mouse_pressed = _native.mouse_pressed
 load_wav_info = _native.load_wav_info
+play_sound = _native.play_sound
 
 aabb2d_intersects = _native.aabb2d_intersects
 aabb2d_intersects_batch = _native.aabb2d_intersects_batch

@@ -10,3 +10,4 @@ description = "glTF 2.0 / GLB model, material, node hierarchy, and animation loa
 gltf.workspace = true
 pyron-3d.workspace = true
 pyron-core.workspace = true
+tobj.workspace = true

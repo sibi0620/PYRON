@@ -9,3 +9,4 @@ description = "Headless-safe audio mixer, voice channels, and 3D spatial attenua
 [dependencies]
 cpal.workspace = true
 pyron-core.workspace = true
+rodio.workspace = true

@@ -21,7 +21,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.1"
+version = "0.8.0"
 edition = "2021"
 license = "MIT"
 rust-version = "1.78"
@@ -35,6 +35,9 @@ glam = "0.29"
 gltf = "1.4"
 cpal = "0.15"
 rapier3d = "0.23"
+rayon = "1.10"
+rodio = { version = "0.20", default-features = false, features = ["wav", "vorbis", "flac"] }
+tobj = "4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tga", "webp", "hdr"] }
 pyo3 = { version = "0.24" }
 raw-window-handle = "0.6"

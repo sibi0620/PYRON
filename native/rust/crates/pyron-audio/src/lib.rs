@@ -83,6 +83,38 @@ pub fn load_wav_info(path: impl AsRef<std::path::Path>) -> PyronResult<WavData> 
     })
 }
 
+/// Decodes and plays a `.wav`, `.ogg`, or `.flac` audio file asynchronously using `rodio`.
+///
+/// Spawns a lightweight playback thread so the game loop never blocks.
+pub fn play_sound_file(path: impl AsRef<std::path::Path>, volume: f32) -> PyronResult<()> {
+    let path_buf = path.as_ref().to_path_buf();
+    if !path_buf.exists() {
+        return Err(PyronError::NotFound(format!(
+            "audio file not found: '{}'",
+            path_buf.display()
+        )));
+    }
+    let vol = volume.clamp(0.0, 2.0);
+    std::thread::spawn(move || {
+        let Ok((_stream, handle)) = rodio::OutputStream::try_default() else {
+            return;
+        };
+        let Ok(file) = std::fs::File::open(&path_buf) else {
+            return;
+        };
+        let Ok(sink) = rodio::Sink::try_new(&handle) else {
+            return;
+        };
+        sink.set_volume(vol);
+        let Ok(source) = rodio::Decoder::new(std::io::BufReader::new(file)) else {
+            return;
+        };
+        sink.append(source);
+        sink.sleep_until_end();
+    });
+    Ok(())
+}
+
 /// Loaded sound clip metadata and PCM sample count.
 #[derive(Debug, Clone)]
 pub struct SoundClip {

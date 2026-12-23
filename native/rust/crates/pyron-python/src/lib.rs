@@ -2982,6 +2982,13 @@ fn mouse_pressed(button: &str) -> bool {
     EASY_WINDOW.with(|cell| cell.borrow().as_ref().is_some_and(|w| w.mouse_pressed(&b)))
 }
 
+/// Plays a `.wav`, `.ogg`, or `.flac` sound file asynchronously using `rodio`.
+#[pyfunction]
+#[pyo3(signature = (path, volume = 1.0))]
+fn play_sound(path: &str, volume: f32) -> PyResult<()> {
+    pyron_audio::play_sound_file(path, volume).map_err(map_err)
+}
+
 /// Parses a PCM `.wav` file header and returns audio metadata (`sample_rate`, `channels`, `duration_secs`).
 #[pyfunction]
 fn load_wav_info<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyDict>> {
@@ -3277,9 +3284,17 @@ fn transform_points_2d_buffer(
         // SAFETY: `py_buf` holds a live writable buffer lock for the duration of this call;
         // `len` is even and buffer is C-contiguous.
         let slice = unsafe { std::slice::from_raw_parts_mut(ptr as *mut f32, len) };
-        for pair in slice.chunks_exact_mut(2) {
-            pair[0] = pair[0] * sx + ox;
-            pair[1] = pair[1] * sy + oy;
+        if count >= 20_000 {
+            use rayon::prelude::*;
+            slice.par_chunks_exact_mut(2).for_each(|pair| {
+                pair[0] = pair[0] * sx + ox;
+                pair[1] = pair[1] * sy + oy;
+            });
+        } else {
+            for pair in slice.chunks_exact_mut(2) {
+                pair[0] = pair[0] * sx + ox;
+                pair[1] = pair[1] * sy + oy;
+            }
         }
     });
     Ok(count)
@@ -3388,6 +3403,7 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mouse_down, m)?)?;
     m.add_function(wrap_pyfunction!(mouse_pressed, m)?)?;
     m.add_function(wrap_pyfunction!(load_wav_info, m)?)?;
+    m.add_function(wrap_pyfunction!(play_sound, m)?)?;
     m.add_function(wrap_pyfunction!(key_pressed, m)?)?;
     m.add_function(wrap_pyfunction!(run_vulkan_2d, m)?)?;
     m.add_function(wrap_pyfunction!(run_vulkan_3d, m)?)?;

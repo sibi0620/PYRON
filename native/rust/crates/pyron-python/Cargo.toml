@@ -28,3 +28,4 @@ pyron-gltf.workspace = true
 pyron-ui.workspace = true
 pyron-network.workspace = true
 pyo3.workspace = true
+rayon.workspace = true

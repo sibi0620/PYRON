@@ -189,6 +189,7 @@ from pyron.native.loader import (
     mouse_pressed,
     native_abi_version,
     native_version,
+    play_sound,
     probe_vulkan,
     probe_vulkan_buffers,
     probe_vulkan_texture,
@@ -216,7 +217,7 @@ from pyron.scene import Scene, SceneManager
 from pyron.ui import UI
 from pyron.window import Window
 
-__version__ = "0.7.1"
+__version__ = "0.8.0"
 
 check_version_compatibility(__version__)
 
@@ -409,6 +410,7 @@ __all__ = [
     "multiplayer",
     "native_abi_version",
     "native_version",
+    "play_sound",
     "probe_vulkan",
     "probe_vulkan_buffers",
     "probe_vulkan_texture",

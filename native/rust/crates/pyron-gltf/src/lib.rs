@@ -115,147 +115,96 @@ impl GltfModel {
         }
     }
 
-    /// Lightweight Wavefront `.obj` parser supporting `v`, `vt`, `vn`, and triangular/polygon `f`.
+    /// Loads a Wavefront `.obj` (and optional `.mtl` materials) using `tobj`.
     pub fn load_obj(path: impl AsRef<Path>) -> PyronResult<Self> {
-        let text = std::fs::read_to_string(path.as_ref()).map_err(|e| {
-            PyronError::NotFound(format!(
-                "failed to read OBJ '{}': {e}",
-                path.as_ref().display()
-            ))
-        })?;
+        let (models, mtl_res) =
+            tobj::load_obj(path.as_ref(), &tobj::GPU_LOAD_OPTIONS).map_err(|e| {
+                PyronError::InvalidArgument(format!(
+                    "failed to load OBJ '{}': {e}",
+                    path.as_ref().display()
+                ))
+            })?;
 
-        let mut positions: Vec<[f32; 3]> = Vec::new();
-        let mut normals: Vec<[f32; 3]> = Vec::new();
-        let mut uvs: Vec<[f32; 2]> = Vec::new();
-        let mut vertices: Vec<Vertex3D> = Vec::new();
-        let mut indices: Vec<u32> = Vec::new();
+        let materials: Vec<GltfMaterial> = match mtl_res {
+            Ok(mtls) if !mtls.is_empty() => mtls
+                .into_iter()
+                .map(|m| {
+                    let diffuse = m.diffuse.unwrap_or([0.82, 0.84, 0.90]);
+                    GltfMaterial {
+                        name: Some(m.name),
+                        base_color: [
+                            diffuse[0],
+                            diffuse[1],
+                            diffuse[2],
+                            m.dissolve.unwrap_or(1.0),
+                        ],
+                        metallic: 0.0,
+                        roughness: 0.7,
+                    }
+                })
+                .collect(),
+            _ => vec![GltfMaterial {
+                name: None,
+                base_color: [0.82, 0.84, 0.90, 1.0],
+                metallic: 0.0,
+                roughness: 0.7,
+            }],
+        };
 
-        for raw_line in text.lines() {
-            let line = raw_line.split('#').next().unwrap_or("").trim();
-            if line.is_empty() {
-                continue;
+        let mut meshes = Vec::with_capacity(models.len());
+        for model in models {
+            let m = model.mesh;
+            let vert_count = m.positions.len() / 3;
+            let has_normals = m.normals.len() == m.positions.len();
+            let has_uvs = m.texcoords.len() == vert_count * 2;
+            let mut vertices: Vec<Vertex3D> = (0..vert_count)
+                .map(|i| Vertex3D {
+                    position: [
+                        m.positions[i * 3],
+                        m.positions[i * 3 + 1],
+                        m.positions[i * 3 + 2],
+                    ],
+                    normal: if has_normals {
+                        [m.normals[i * 3], m.normals[i * 3 + 1], m.normals[i * 3 + 2]]
+                    } else {
+                        [0.0, 0.0, 0.0]
+                    },
+                    uv: if has_uvs {
+                        [m.texcoords[i * 2], m.texcoords[i * 2 + 1]]
+                    } else {
+                        [0.0, 0.0]
+                    },
+                })
+                .collect();
+
+            if !has_normals {
+                for tri in m.indices.chunks_exact(3) {
+                    let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                    let (p0, p1, p2) = (
+                        vertices[i0].position,
+                        vertices[i1].position,
+                        vertices[i2].position,
+                    );
+                    let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+                    let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+                    let nx = e1[1] * e2[2] - e1[2] * e2[1];
+                    let ny = e1[2] * e2[0] - e1[0] * e2[2];
+                    let nz = e1[0] * e2[1] - e1[1] * e2[0];
+                    let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-6);
+                    let n = [nx / len, ny / len, nz / len];
+                    vertices[i0].normal = n;
+                    vertices[i1].normal = n;
+                    vertices[i2].normal = n;
+                }
             }
-            let mut parts = line.split_whitespace();
-            let kind = match parts.next() {
-                Some(k) => k,
-                None => continue,
-            };
-            match kind {
-                "v" => {
-                    let nums: Vec<f32> = parts.filter_map(|p| p.parse().ok()).collect();
-                    if nums.len() >= 3 {
-                        positions.push([nums[0], nums[1], nums[2]]);
-                    }
-                }
-                "vn" => {
-                    let nums: Vec<f32> = parts.filter_map(|p| p.parse().ok()).collect();
-                    if nums.len() >= 3 {
-                        normals.push([nums[0], nums[1], nums[2]]);
-                    }
-                }
-                "vt" => {
-                    let nums: Vec<f32> = parts.filter_map(|p| p.parse().ok()).collect();
-                    if nums.len() >= 2 {
-                        uvs.push([nums[0], nums[1]]);
-                    }
-                }
-                "f" => {
-                    let face_tokens: Vec<&str> = parts.collect();
-                    if face_tokens.len() < 3 {
-                        continue;
-                    }
-                    let resolve = |tok: &str| -> Option<Vertex3D> {
-                        let mut segs = tok.split('/');
-                        let vi: isize = segs.next()?.parse().ok()?;
-                        let pi = if vi > 0 {
-                            (vi - 1) as usize
-                        } else {
-                            positions.len().checked_sub((-vi) as usize)?
-                        };
-                        let position = *positions.get(pi)?;
 
-                        let uv = segs
-                            .next()
-                            .filter(|s| !s.is_empty())
-                            .and_then(|s| s.parse::<isize>().ok())
-                            .and_then(|ti| {
-                                let ui = if ti > 0 {
-                                    (ti - 1) as usize
-                                } else {
-                                    uvs.len().checked_sub((-ti) as usize)?
-                                };
-                                uvs.get(ui).copied()
-                            })
-                            .unwrap_or([0.0, 0.0]);
-
-                        let normal = segs
-                            .next()
-                            .filter(|s| !s.is_empty())
-                            .and_then(|s| s.parse::<isize>().ok())
-                            .and_then(|ni| {
-                                let ui = if ni > 0 {
-                                    (ni - 1) as usize
-                                } else {
-                                    normals.len().checked_sub((-ni) as usize)?
-                                };
-                                normals.get(ui).copied()
-                            })
-                            .unwrap_or([0.0, 0.0, 0.0]);
-
-                        Some(Vertex3D {
-                            position,
-                            normal,
-                            uv,
-                        })
-                    };
-
-                    let face_verts: Vec<Vertex3D> =
-                        face_tokens.iter().filter_map(|t| resolve(t)).collect();
-                    if face_verts.len() < 3 {
-                        continue;
-                    }
-                    // Triangulate polygon via fan around vertex 0.
-                    for i in 1..(face_verts.len() - 1) {
-                        let mut v0 = face_verts[0];
-                        let mut v1 = face_verts[i];
-                        let mut v2 = face_verts[i + 1];
-                        if v0.normal == [0.0, 0.0, 0.0]
-                            && v1.normal == [0.0, 0.0, 0.0]
-                            && v2.normal == [0.0, 0.0, 0.0]
-                        {
-                            let e1 = [
-                                v1.position[0] - v0.position[0],
-                                v1.position[1] - v0.position[1],
-                                v1.position[2] - v0.position[2],
-                            ];
-                            let e2 = [
-                                v2.position[0] - v0.position[0],
-                                v2.position[1] - v0.position[1],
-                                v2.position[2] - v0.position[2],
-                            ];
-                            let nx = e1[1] * e2[2] - e1[2] * e2[1];
-                            let ny = e1[2] * e2[0] - e1[0] * e2[2];
-                            let nz = e1[0] * e2[1] - e1[1] * e2[0];
-                            let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-6);
-                            let n = [nx / len, ny / len, nz / len];
-                            v0.normal = n;
-                            v1.normal = n;
-                            v2.normal = n;
-                        }
-                        let base = vertices.len() as u32;
-                        vertices.push(v0);
-                        vertices.push(v1);
-                        vertices.push(v2);
-                        indices.push(base);
-                        indices.push(base + 1);
-                        indices.push(base + 2);
-                    }
-                }
-                _ => {}
-            }
+            meshes.push(Mesh3D {
+                vertices,
+                indices: m.indices,
+            });
         }
 
-        if vertices.is_empty() {
+        if meshes.is_empty() || meshes.iter().all(|m| m.indices.is_empty()) {
             return Err(PyronError::InvalidArgument(format!(
                 "OBJ '{}' contains no valid triangle geometry",
                 path.as_ref().display()
@@ -263,14 +212,9 @@ impl GltfModel {
         }
 
         Ok(Self {
-            meshes: vec![Mesh3D { vertices, indices }],
-            materials: vec![GltfMaterial {
-                name: None,
-                base_color: [0.82, 0.84, 0.90, 1.0],
-                metallic: 0.0,
-                roughness: 0.7,
-            }],
-            node_count: 1,
+            node_count: meshes.len(),
+            meshes,
+            materials,
             animation_count: 0,
             texture_count: 0,
         })
@@ -295,6 +239,6 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(model.meshes.len(), 1);
         assert_eq!(model.meshes[0].indices.len(), 6);
-        assert_eq!(model.meshes[0].vertices.len(), 6);
+        assert_eq!(model.meshes[0].vertices.len(), 4);
     }
 }

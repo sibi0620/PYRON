@@ -21,7 +21,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 license = "MIT"
 rust-version = "1.78"
@@ -30,6 +30,7 @@ rust-version = "1.78"
 ab_glyph = "0.2"
 ash = "0.38"
 ash-window = "0.13"
+bytemuck = { version = "1.25", features = ["derive"] }
 glam = "0.29"
 gltf = "1.4"
 cpal = "0.15"

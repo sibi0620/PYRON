@@ -15,7 +15,7 @@ pub const MAX_GLYPHS_PER_FRAME: usize = 8192;
 
 /// Per-instance textured glyph quad matching `shaders/2d/text.vert` (48 bytes).
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct GlyphInstance {
     pub rect: [f32; 4],
     pub uv: [f32; 4],
@@ -246,13 +246,7 @@ impl TextPipeline {
     ) -> PyronResult<u32> {
         let count = glyphs.len().min(MAX_GLYPHS_PER_FRAME);
         if count > 0 {
-            let bytes = unsafe {
-                std::slice::from_raw_parts(
-                    glyphs.as_ptr().cast::<u8>(),
-                    count * std::mem::size_of::<GlyphInstance>(),
-                )
-            };
-            self.buffers[frame].upload_bytes(device, bytes)?;
+            self.buffers[frame].upload_bytes(device, bytemuck::cast_slice(&glyphs[..count]))?;
         }
         Ok(count as u32)
     }
@@ -270,12 +264,7 @@ impl TextPipeline {
         }
         let dev = device.handle();
         let screen_size = [extent.width as f32, extent.height as f32];
-        let push_bytes: &[u8] = unsafe {
-            std::slice::from_raw_parts(
-                screen_size.as_ptr().cast::<u8>(),
-                std::mem::size_of_val(&screen_size),
-            )
-        };
+        let push_bytes = bytemuck::bytes_of(&screen_size);
         unsafe {
             dev.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipeline);
             dev.cmd_set_viewport(

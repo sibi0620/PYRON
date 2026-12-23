@@ -27,7 +27,7 @@ const CUBE_VERTEX_COUNT: u32 = 36;
 
 /// Per-vertex layout for 3D meshes (`shaders/3d/mesh.vert`).
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Vertex3D {
     pub pos: [f32; 3],
     pub normal: [f32; 3],
@@ -35,7 +35,7 @@ pub struct Vertex3D {
 
 /// Per-instance 3D transform + RGBA color (80 bytes, matches `shaders/3d/mesh.vert`).
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Instance3D {
     /// Column-major 4x4 model matrix.
     pub model: [[f32; 4]; 4],
@@ -43,32 +43,16 @@ pub struct Instance3D {
 }
 
 impl Instance3D {
-    /// Builds an instance matrix from translation, scale, and XYZ Euler angles (radians).
+    /// Builds an instance matrix from translation, scale, and XYZ Euler angles (radians) using `glam`.
     pub fn from_trs(pos: [f32; 3], scale: [f32; 3], rot: [f32; 3], color: [f32; 4]) -> Self {
-        let (sx, cx) = rot[0].sin_cos();
-        let (sy, cy) = rot[1].sin_cos();
-        let (sz, cz) = rot[2].sin_cos();
-
-        // R = Rz * Ry * Rx (column-major)
-        let r00 = cy * cz;
-        let r01 = cy * sz;
-        let r02 = -sy;
-
-        let r10 = sx * sy * cz - cx * sz;
-        let r11 = sx * sy * sz + cx * cz;
-        let r12 = sx * cy;
-
-        let r20 = cx * sy * cz + sx * sz;
-        let r21 = cx * sy * sz - sx * cz;
-        let r22 = cx * cy;
-
+        let q = glam::Quat::from_euler(glam::EulerRot::ZYX, rot[2], rot[1], rot[0]);
+        let mat = glam::Mat4::from_scale_rotation_translation(
+            glam::Vec3::from_array(scale),
+            q,
+            glam::Vec3::from_array(pos),
+        );
         Self {
-            model: [
-                [r00 * scale[0], r01 * scale[0], r02 * scale[0], 0.0],
-                [r10 * scale[1], r11 * scale[1], r12 * scale[1], 0.0],
-                [r20 * scale[2], r21 * scale[2], r22 * scale[2], 0.0],
-                [pos[0], pos[1], pos[2], 1.0],
-            ],
+            model: mat.to_cols_array_2d(),
             color,
         }
     }
@@ -96,7 +80,7 @@ pub struct App3DSummary {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct PushConstants3D {
     view_proj: [[f32; 4]; 4],
     light_dir: [f32; 4],
@@ -160,58 +144,10 @@ fn unit_cube_vertices() -> [Vertex3D; 36] {
     ]
 }
 
-fn vec3_sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn vec3_cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn vec3_dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn vec3_norm(a: [f32; 3]) -> [f32; 3] {
-    let len = vec3_dot(a, a).sqrt().max(1e-6);
-    [a[0] / len, a[1] / len, a[2] / len]
-}
-
-fn mat4_mul(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
-    let mut out = [[0.0f32; 4]; 4];
-    for c in 0..4 {
-        for r in 0..4 {
-            out[c][r] =
-                a[0][r] * b[c][0] + a[1][r] * b[c][1] + a[2][r] * b[c][2] + a[3][r] * b[c][3];
-        }
-    }
-    out
-}
-
-fn look_at_rh(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> [[f32; 4]; 4] {
-    let f = vec3_norm(vec3_sub(target, eye));
-    let s = vec3_norm(vec3_cross(f, up));
-    let u = vec3_cross(s, f);
-    [
-        [s[0], u[0], -f[0], 0.0],
-        [s[1], u[1], -f[1], 0.0],
-        [s[2], u[2], -f[2], 0.0],
-        [-vec3_dot(s, eye), -vec3_dot(u, eye), vec3_dot(f, eye), 1.0],
-    ]
-}
-
-fn perspective_vk(fov_y_rad: f32, aspect: f32, z_near: f32, z_far: f32) -> [[f32; 4]; 4] {
-    let f = 1.0 / (fov_y_rad * 0.5).tan();
-    [
-        [f / aspect.max(1e-4), 0.0, 0.0, 0.0],
-        [0.0, -f, 0.0, 0.0], // Vulkan Y-flip
-        [0.0, 0.0, z_far / (z_near - z_far), -1.0],
-        [0.0, 0.0, (z_near * z_far) / (z_near - z_far), 0.0],
-    ]
+fn perspective_vk(fov_y_rad: f32, aspect: f32, z_near: f32, z_far: f32) -> glam::Mat4 {
+    let mut proj = glam::Mat4::perspective_rh(fov_y_rad, aspect.max(1e-4), z_near, z_far);
+    proj.y_axis.y *= -1.0; // Vulkan Y-flip
+    proj
 }
 
 struct DepthImage {
@@ -647,12 +583,7 @@ impl Renderer3D {
         }
 
         let mem_tracker = MemoryTracker::new();
-        let vb_bytes = unsafe {
-            std::slice::from_raw_parts(
-                mesh_verts.as_ptr().cast::<u8>(),
-                std::mem::size_of_val(mesh_verts),
-            )
-        };
+        let vb_bytes = bytemuck::cast_slice(mesh_verts);
         let mesh_vb = GpuBuffer::new_host_visible(
             &device,
             vb_bytes.len().max(4) as u64,
@@ -663,12 +594,7 @@ impl Renderer3D {
             mesh_vb.upload_bytes(&device, vb_bytes)?;
         }
 
-        let idx_bytes = unsafe {
-            std::slice::from_raw_parts(
-                mesh_indices.as_ptr().cast::<u8>(),
-                std::mem::size_of_val(mesh_indices),
-            )
-        };
+        let idx_bytes = bytemuck::cast_slice(mesh_indices);
         let mesh_ib = GpuBuffer::new_host_visible(
             &device,
             idx_bytes.len().max(4) as u64,
@@ -855,30 +781,26 @@ impl Renderer3D {
 
         let inst_count = out.instances.len().min(MAX_INSTANCES_PER_FRAME);
         if inst_count > 0 {
-            let ib_bytes = unsafe {
-                std::slice::from_raw_parts(
-                    out.instances.as_ptr().cast::<u8>(),
-                    inst_count * std::mem::size_of::<Instance3D>(),
-                )
-            };
-            self.instance_buffers[frame].upload_bytes(&self.device, ib_bytes)?;
+            self.instance_buffers[frame].upload_bytes(
+                &self.device,
+                bytemuck::cast_slice(&out.instances[..inst_count]),
+            )?;
         }
 
         let extent = self.swapchain.extent();
         let aspect = extent.width as f32 / extent.height.max(1) as f32;
-        let view = look_at_rh(out.camera_pos, out.camera_target, [0.0, 1.0, 0.0]);
+        let view = glam::Mat4::look_at_rh(
+            glam::Vec3::from_array(out.camera_pos),
+            glam::Vec3::from_array(out.camera_target),
+            glam::Vec3::Y,
+        );
         let proj = perspective_vk(60.0_f32.to_radians(), aspect, 0.1, 200.0);
-        let light = vec3_norm([0.45, 0.85, 0.35]);
+        let light = glam::Vec3::new(0.45, 0.85, 0.35).normalize();
         let pc = PushConstants3D {
-            view_proj: mat4_mul(proj, view),
-            light_dir: [light[0], light[1], light[2], 0.35],
+            view_proj: (proj * view).to_cols_array_2d(),
+            light_dir: [light.x, light.y, light.z, 0.35],
         };
-        let pc_bytes: &[u8] = unsafe {
-            std::slice::from_raw_parts(
-                (&pc as *const PushConstants3D).cast::<u8>(),
-                std::mem::size_of::<PushConstants3D>(),
-            )
-        };
+        let pc_bytes = bytemuck::bytes_of(&pc);
 
         let cmd = self.command_buffers[frame];
         unsafe {

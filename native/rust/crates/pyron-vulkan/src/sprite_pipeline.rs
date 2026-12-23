@@ -242,22 +242,11 @@ impl SpritePipeline {
             return Ok(());
         }
         let instances: Vec<GlyphInstance> = draws[..count].iter().map(|(_, g)| *g).collect();
-        let bytes = unsafe {
-            std::slice::from_raw_parts(
-                instances.as_ptr().cast::<u8>(),
-                count * std::mem::size_of::<GlyphInstance>(),
-            )
-        };
-        self.buffers[frame].upload_bytes(device, bytes)?;
+        self.buffers[frame].upload_bytes(device, bytemuck::cast_slice(&instances))?;
 
         let dev = device.handle();
         let screen_size = [extent.width as f32, extent.height as f32];
-        let push_bytes: &[u8] = unsafe {
-            std::slice::from_raw_parts(
-                screen_size.as_ptr().cast::<u8>(),
-                std::mem::size_of_val(&screen_size),
-            )
-        };
+        let push_bytes = bytemuck::bytes_of(&screen_size);
 
         unsafe {
             dev.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipeline);

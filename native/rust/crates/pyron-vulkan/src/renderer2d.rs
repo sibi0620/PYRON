@@ -29,7 +29,7 @@ const QUAD_VERTEX_COUNT: u32 = 6;
 
 /// Per-instance 2D rectangle matching `shaders/2d/quad.vert` (32 bytes, 4.5x smaller than 6 vertices).
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Rect2D {
     pub x: f32,
     pub y: f32,
@@ -575,13 +575,8 @@ impl Renderer2D {
         // Zero-tessellation instanced upload: copy `Rect2D` (32 bytes each) directly to GPU memory.
         let rect_count = rects.len().min(MAX_RECTS_PER_FRAME);
         if rect_count > 0 {
-            let ib_bytes = unsafe {
-                std::slice::from_raw_parts(
-                    rects.as_ptr().cast::<u8>(),
-                    rect_count * std::mem::size_of::<Rect2D>(),
-                )
-            };
-            self.instance_buffers[frame].upload_bytes(&self.device, ib_bytes)?;
+            self.instance_buffers[frame]
+                .upload_bytes(&self.device, bytemuck::cast_slice(&rects[..rect_count]))?;
         }
 
         let glyph_count = match &self.text_pipeline {
@@ -594,12 +589,7 @@ impl Renderer2D {
         let cmd = self.command_buffers[frame];
         let extent = self.swapchain.extent();
         let screen_size = [extent.width as f32, extent.height as f32];
-        let push_bytes: &[u8] = unsafe {
-            std::slice::from_raw_parts(
-                screen_size.as_ptr().cast::<u8>(),
-                std::mem::size_of_val(&screen_size),
-            )
-        };
+        let push_bytes = bytemuck::bytes_of(&screen_size);
 
         unsafe {
             dev.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())

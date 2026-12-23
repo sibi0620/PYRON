@@ -14,6 +14,14 @@ pub struct GltfMaterial {
     pub roughness: f32,
 }
 
+/// Extracted glTF/GLB image converted to RGBA8 pixels ready for GPU texture upload.
+#[derive(Debug, Clone)]
+pub struct GltfTexture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba8: Vec<u8>,
+}
+
 /// Loaded glTF scene summary containing decoded meshes and materials.
 #[derive(Debug, Clone)]
 pub struct GltfModel {
@@ -21,6 +29,7 @@ pub struct GltfModel {
     pub materials: Vec<GltfMaterial>,
     pub node_count: usize,
     pub animation_count: usize,
+    pub texture_count: usize,
 }
 
 impl GltfModel {
@@ -86,6 +95,7 @@ impl GltfModel {
             materials,
             node_count: document.nodes().count(),
             animation_count: document.animations().count(),
+            texture_count: _images.len(),
         })
     }
     /// Auto-detects `.gltf`/`.glb` vs `.obj` by file extension and loads the 3D model.
@@ -262,6 +272,7 @@ impl GltfModel {
             }],
             node_count: 1,
             animation_count: 0,
+            texture_count: 0,
         })
     }
 }

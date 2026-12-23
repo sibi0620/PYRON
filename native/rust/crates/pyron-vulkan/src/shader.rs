@@ -30,6 +30,10 @@ pub const TEXT_FRAG_SPV: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../../shaders/compiled/text.frag.spv"
 ));
+pub const SPRITE_FRAG_SPV: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../../shaders/compiled/sprite.frag.spv"
+));
 pub const MESH_VERT_SPV: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../../shaders/compiled/mesh.vert.spv"

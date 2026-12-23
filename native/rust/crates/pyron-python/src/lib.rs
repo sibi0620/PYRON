@@ -2526,6 +2526,7 @@ fn load_model_info<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyDi
     dict.set_item("material_count", model.materials.len())?;
     dict.set_item("node_count", model.node_count)?;
     dict.set_item("animation_count", model.animation_count)?;
+    dict.set_item("texture_count", model.texture_count)?;
     Ok(dict)
 }
 
@@ -2864,6 +2865,135 @@ fn get_screen_height() -> u32 {
 fn key_down(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
     EASY_WINDOW.with(|cell| cell.borrow().as_ref().is_some_and(|w| w.key_down(&k)))
+}
+
+#[pyfunction]
+fn load_texture(path: &str) -> PyResult<u32> {
+    let img = pyron_assets::ImageData::from_file(path).map_err(map_err)?;
+    EASY_WINDOW.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let win = guard
+            .as_mut()
+            .ok_or_else(|| EngineStateError::new_err("call init_window() before load_texture()"))?;
+        let id = win
+            .load_texture_rgba8(img.width, img.height, &img.rgba8)
+            .map_err(map_err)?;
+        let log_on = std::env::var("PYRON_LOG_LEVEL")
+            .ok()
+            .and_then(|s| s.parse::<i32>().ok())
+            .map_or(true, |lvl| lvl <= 3);
+        if log_on {
+            println!(
+                "INFO: TEXTURE: Loaded '{path}' ({}x{}, id={id})",
+                img.width, img.height
+            );
+        }
+        Ok(id)
+    })
+}
+
+#[pyfunction]
+#[pyo3(signature = (tex_id, x, y, w, h, tint = None))]
+fn draw_texture(
+    tex_id: u32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    tint: Option<&Bound<'_, PyAny>>,
+) -> PyResult<()> {
+    let c = match tint {
+        Some(obj) => extract_color_rgba(obj)?,
+        None => [1.0, 1.0, 1.0, 1.0],
+    };
+    EASY_WINDOW.with(|cell| {
+        if let Some(win) = cell.borrow_mut().as_mut() {
+            win.draw_sprite(tex_id, x, y, w, h, c);
+        }
+    });
+    Ok(())
+}
+
+#[pyfunction]
+#[pyo3(signature = (x, y, w, h, color, thickness = 2.0))]
+fn draw_rect_outline(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    color: &Bound<'_, PyAny>,
+    thickness: f32,
+) -> PyResult<()> {
+    let c = extract_color_rgba(color)?;
+    EASY_WINDOW.with(|cell| {
+        if let Some(win) = cell.borrow_mut().as_mut() {
+            win.draw_rect_outline(x, y, w, h, thickness, c);
+        }
+    });
+    Ok(())
+}
+
+#[pyfunction]
+fn fill_circle_2d(cx: f32, cy: f32, radius: f32, color: &Bound<'_, PyAny>) -> PyResult<()> {
+    let c = extract_color_rgba(color)?;
+    EASY_WINDOW.with(|cell| {
+        if let Some(win) = cell.borrow_mut().as_mut() {
+            win.fill_circle(cx, cy, radius, c);
+        }
+    });
+    Ok(())
+}
+
+#[pyfunction]
+#[pyo3(signature = (x0, y0, x1, y1, color, thickness = 2.0))]
+fn draw_line_2d(
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    color: &Bound<'_, PyAny>,
+    thickness: f32,
+) -> PyResult<()> {
+    let c = extract_color_rgba(color)?;
+    EASY_WINDOW.with(|cell| {
+        if let Some(win) = cell.borrow_mut().as_mut() {
+            win.draw_line(x0, y0, x1, y1, thickness, c);
+        }
+    });
+    Ok(())
+}
+
+#[pyfunction]
+fn mouse_pos() -> (f32, f32) {
+    EASY_WINDOW.with(|cell| cell.borrow().as_ref().map_or((0.0, 0.0), |w| w.mouse_pos()))
+}
+
+#[pyfunction]
+#[pyo3(signature = (button = "left"))]
+fn mouse_down(button: &str) -> bool {
+    let b = button.to_ascii_lowercase();
+    EASY_WINDOW.with(|cell| cell.borrow().as_ref().is_some_and(|w| w.mouse_down(&b)))
+}
+
+#[pyfunction]
+#[pyo3(signature = (button = "left"))]
+fn mouse_pressed(button: &str) -> bool {
+    let b = button.to_ascii_lowercase();
+    EASY_WINDOW.with(|cell| cell.borrow().as_ref().is_some_and(|w| w.mouse_pressed(&b)))
+}
+
+/// Parses a PCM `.wav` file header and returns audio metadata (`sample_rate`, `channels`, `duration_secs`).
+#[pyfunction]
+fn load_wav_info<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyDict>> {
+    let wav = pyron_audio::load_wav_info(path).map_err(map_err)?;
+    let dict = PyDict::new(py);
+    dict.set_item("path", path)?;
+    dict.set_item("sample_rate", wav.sample_rate)?;
+    dict.set_item("channels", wav.channels)?;
+    dict.set_item("bits_per_sample", wav.bits_per_sample)?;
+    dict.set_item("duration_secs", wav.duration_secs)?;
+    dict.set_item("data_bytes", wav.data_bytes)?;
+    Ok(dict)
 }
 
 #[pyfunction]
@@ -3249,6 +3379,15 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(get_screen_width, m)?)?;
     m.add_function(wrap_pyfunction!(get_screen_height, m)?)?;
     m.add_function(wrap_pyfunction!(key_down, m)?)?;
+    m.add_function(wrap_pyfunction!(load_texture, m)?)?;
+    m.add_function(wrap_pyfunction!(draw_texture, m)?)?;
+    m.add_function(wrap_pyfunction!(draw_rect_outline, m)?)?;
+    m.add_function(wrap_pyfunction!(fill_circle_2d, m)?)?;
+    m.add_function(wrap_pyfunction!(draw_line_2d, m)?)?;
+    m.add_function(wrap_pyfunction!(mouse_pos, m)?)?;
+    m.add_function(wrap_pyfunction!(mouse_down, m)?)?;
+    m.add_function(wrap_pyfunction!(mouse_pressed, m)?)?;
+    m.add_function(wrap_pyfunction!(load_wav_info, m)?)?;
     m.add_function(wrap_pyfunction!(key_pressed, m)?)?;
     m.add_function(wrap_pyfunction!(run_vulkan_2d, m)?)?;
     m.add_function(wrap_pyfunction!(run_vulkan_3d, m)?)?;

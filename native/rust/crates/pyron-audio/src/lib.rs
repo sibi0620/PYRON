@@ -4,6 +4,85 @@ use std::collections::HashMap;
 
 use pyron_core::{PyronError, PyronResult};
 
+/// Decoded PCM WAV metadata and sample payload (pure-Rust, zero external crates).
+#[derive(Debug, Clone)]
+pub struct WavData {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub bits_per_sample: u16,
+    pub duration_secs: f32,
+    pub data_bytes: usize,
+}
+
+/// Parses a standard uncompressed PCM `.wav` file header and returns clip metadata.
+pub fn load_wav_info(path: impl AsRef<std::path::Path>) -> PyronResult<WavData> {
+    let bytes = std::fs::read(path.as_ref()).map_err(|e| {
+        PyronError::NotFound(format!(
+            "failed to read WAV '{}': {e}",
+            path.as_ref().display()
+        ))
+    })?;
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err(PyronError::InvalidArgument(
+            "invalid WAV header (expected RIFF/WAVE)".into(),
+        ));
+    }
+
+    let mut pos = 12usize;
+    let mut sample_rate = 0u32;
+    let mut channels = 0u16;
+    let mut bits_per_sample = 0u16;
+    let mut data_bytes = 0usize;
+
+    while pos + 8 <= bytes.len() {
+        let id = &bytes[pos..pos + 4];
+        let size = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
+        let payload = pos + 8;
+        if payload + size > bytes.len() {
+            break;
+        }
+        if id == b"fmt " && size >= 16 {
+            channels = u16::from_le_bytes([bytes[payload + 2], bytes[payload + 3]]);
+            sample_rate = u32::from_le_bytes([
+                bytes[payload + 4],
+                bytes[payload + 5],
+                bytes[payload + 6],
+                bytes[payload + 7],
+            ]);
+            bits_per_sample = u16::from_le_bytes([bytes[payload + 14], bytes[payload + 15]]);
+        } else if id == b"data" {
+            data_bytes = size;
+        }
+        pos = payload + size + (size & 1);
+    }
+
+    if sample_rate == 0 || channels == 0 || bits_per_sample == 0 {
+        return Err(PyronError::InvalidArgument(
+            "WAV file is missing a valid fmt chunk".into(),
+        ));
+    }
+    let bytes_per_sec =
+        (sample_rate as f32) * (channels as f32) * ((bits_per_sample / 8).max(1) as f32);
+    let duration_secs = if bytes_per_sec > 0.0 {
+        (data_bytes as f32) / bytes_per_sec
+    } else {
+        0.0
+    };
+
+    Ok(WavData {
+        sample_rate,
+        channels,
+        bits_per_sample,
+        duration_secs,
+        data_bytes,
+    })
+}
+
 /// Loaded sound clip metadata and PCM sample count.
 #[derive(Debug, Clone)]
 pub struct SoundClip {

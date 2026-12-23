@@ -87,6 +87,7 @@ from pyron.constants import (
     MOUSE_MIDDLE,
     MOUSE_RIGHT,
 )
+from pyron.easy import Simple3D, button
 from pyron.graphics import (
     Camera2D,
     Camera3D,
@@ -162,7 +163,11 @@ from pyron.native.loader import (
     check_version_compatibility,
     clear_screen,
     close_window,
+    draw_line_2d,
+    draw_rect_outline,
+    draw_texture,
     end_frame,
+    fill_circle_2d,
     fill_rect,
     get_backend_info,
     get_fps,
@@ -176,7 +181,12 @@ from pyron.native.loader import (
     load_font,
     load_image_info,
     load_model_info,
+    load_texture,
+    load_wav_info,
     measure_text,
+    mouse_down,
+    mouse_pos,
+    mouse_pressed,
     native_abi_version,
     native_version,
     probe_vulkan,
@@ -206,7 +216,7 @@ from pyron.scene import Scene, SceneManager
 from pyron.ui import UI
 from pyron.window import Window
 
-__version__ = "0.6.1"
+__version__ = "0.7.0"
 
 check_version_compatibility(__version__)
 
@@ -318,6 +328,7 @@ __all__ = [
     "ResourceRegistry",
     "Scene",
     "SceneManager",
+    "Simple3D",
     "SpriteAnimation",
     "UI",
     "Window",
@@ -330,6 +341,7 @@ __all__ = [
     "begin_frame",
     "begin_input_frame",
     "bind_action",
+    "button",
     "check_version_compatibility",
     "circle2d_intersects",
     "clear_background",
@@ -344,11 +356,15 @@ __all__ = [
     "draw_cube",
     "draw_grid",
     "draw_line",
+    "draw_line_2d",
+    "draw_rect_outline",
     "draw_rectangle",
     "draw_text",
+    "draw_texture",
     "draw_triangle",
     "end_frame",
     "errors",
+    "fill_circle_2d",
     "fill_rect",
     "get_2d_batch",
     "get_3d_batch",
@@ -373,6 +389,8 @@ __all__ = [
     "load_font",
     "load_image_info",
     "load_model_info",
+    "load_texture",
+    "load_wav_info",
     "log",
     "log_debug",
     "log_error",
@@ -385,6 +403,9 @@ __all__ = [
     "is_mouse_button_released",
     "is_shutdown",
     "measure_text",
+    "mouse_down",
+    "mouse_pos",
+    "mouse_pressed",
     "multiplayer",
     "native_abi_version",
     "native_version",

@@ -10,6 +10,7 @@ pub mod presentation;
 pub mod renderer2d;
 pub mod renderer3d;
 pub mod shader;
+pub mod sprite_pipeline;
 pub mod surface;
 pub mod swapchain;
 pub mod text_pipeline;
@@ -27,8 +28,9 @@ pub use renderer3d::{
 };
 pub use shader::{
     validate_spirv_bytes, MESH_FRAG_SPV, MESH_VERT_SPV, QUAD_FRAG_SPV, QUAD_VERT_SPV, SPIRV_MAGIC,
-    TEXT_FRAG_SPV, TEXT_VERT_SPV, TRIANGLE_FRAG_SPV, TRIANGLE_VERT_SPV,
+    SPRITE_FRAG_SPV, TEXT_FRAG_SPV, TEXT_VERT_SPV, TRIANGLE_FRAG_SPV, TRIANGLE_VERT_SPV,
 };
+pub use sprite_pipeline::SpritePipeline;
 pub use surface::VulkanSurface;
 pub use swapchain::VulkanSwapchain;
 pub use text_pipeline::{GlyphInstance, TextPipeline};

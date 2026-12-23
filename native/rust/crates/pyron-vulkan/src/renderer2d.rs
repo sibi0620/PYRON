@@ -18,6 +18,7 @@ use crate::buffer::{BufferUsage, GpuBuffer};
 use crate::device::VulkanDevice;
 use crate::instance::VulkanInstance;
 use crate::memory::MemoryTracker;
+use crate::sprite_pipeline::SpritePipeline;
 use crate::surface::VulkanSurface;
 use crate::swapchain::VulkanSwapchain;
 use crate::text_pipeline::{GlyphInstance, TextPipeline};
@@ -254,6 +255,7 @@ struct Renderer2D {
     instance: VulkanInstance,
     pipeline: QuadPipeline,
     text_pipeline: Option<TextPipeline>,
+    sprite_pipeline: Option<SpritePipeline>,
     framebuffers: Vec<vk::Framebuffer>,
     instance_buffers: Vec<GpuBuffer>,
     mem_tracker: MemoryTracker,
@@ -396,6 +398,7 @@ impl Renderer2D {
             instance,
             pipeline,
             text_pipeline: None,
+            sprite_pipeline: None,
             framebuffers,
             instance_buffers,
             mem_tracker,
@@ -450,13 +453,39 @@ impl Renderer2D {
         Ok(true)
     }
 
+    fn load_sprite_rgba8(&mut self, width: u32, height: u32, rgba8: &[u8]) -> PyronResult<u32> {
+        if self.sprite_pipeline.is_none() {
+            let sp = SpritePipeline::new(
+                &self.device,
+                self.pipeline.render_pass,
+                crate::TEXT_VERT_SPV,
+                crate::SPRITE_FRAG_SPV,
+                MAX_FRAMES_IN_FLIGHT,
+                &self.mem_tracker,
+            )?;
+            self.sprite_pipeline = Some(sp);
+        }
+        let sp = self
+            .sprite_pipeline
+            .as_mut()
+            .ok_or_else(|| PyronError::Internal("sprite pipeline unavailable".into()))?;
+        sp.load_rgba8(
+            &self.instance,
+            &self.device,
+            width,
+            height,
+            rgba8,
+            &self.mem_tracker,
+        )
+    }
+
     fn draw_rects(
         &mut self,
         window: &Window,
         clear: [f32; 4],
         rects: &[Rect2D],
     ) -> PyronResult<()> {
-        self.draw_rects_and_glyphs(window, clear, rects, &[])
+        self.draw_all(window, clear, rects, &[], &[])
     }
 
     fn init_or_update_font_atlas(
@@ -491,11 +520,12 @@ impl Renderer2D {
         Ok(())
     }
 
-    fn draw_rects_and_glyphs(
+    fn draw_all(
         &mut self,
         window: &Window,
         clear: [f32; 4],
         rects: &[Rect2D],
+        sprites: &[(u32, GlyphInstance)],
         glyphs: &[GlyphInstance],
     ) -> PyronResult<()> {
         let size = window.inner_size();
@@ -622,6 +652,11 @@ impl Renderer2D {
                 dev.cmd_bind_vertex_buffers(cmd, 0, &[self.instance_buffers[frame].handle()], &[0]);
                 dev.cmd_draw(cmd, QUAD_VERTEX_COUNT, rect_count as u32, 0, 0);
             }
+            if !sprites.is_empty() {
+                if let Some(sp) = &self.sprite_pipeline {
+                    sp.upload_and_draw(&self.device, cmd, extent, frame, sprites)?;
+                }
+            }
             if glyph_count > 0 {
                 if let Some(tp) = &self.text_pipeline {
                     tp.record_draw(&self.device, cmd, extent, frame, glyph_count);
@@ -677,6 +712,9 @@ impl Renderer2D {
         let dev = self.device.handle();
         unsafe {
             let _ = dev.device_wait_idle();
+            if let Some(mut sp) = self.sprite_pipeline.take() {
+                sp.destroy(&self.device, &self.mem_tracker);
+            }
             if let Some(mut tp) = self.text_pipeline.take() {
                 tp.destroy(&self.device, &self.mem_tracker);
             }
@@ -967,9 +1005,14 @@ struct EasyWindowState {
     should_close: bool,
     clear_color: [f32; 4],
     pending_rects: Vec<Rect2D>,
+    pending_sprites: Vec<(u32, GlyphInstance)>,
     pending_glyphs: Vec<GlyphInstance>,
     keys_down: HashSet<&'static str>,
     keys_pressed: HashSet<&'static str>,
+    mouse_x: f32,
+    mouse_y: f32,
+    mouse_down: HashSet<&'static str>,
+    mouse_pressed: HashSet<&'static str>,
     target_fps: u32,
     frame_start: Instant,
     last_frame: Instant,
@@ -1032,6 +1075,30 @@ impl ApplicationHandler for EasyWindowState {
                     renderer.needs_resize = true;
                 }
             }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.mouse_x = position.x as f32;
+                self.mouse_y = position.y as f32;
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let name = match button {
+                    winit::event::MouseButton::Left => Some("left"),
+                    winit::event::MouseButton::Right => Some("right"),
+                    winit::event::MouseButton::Middle => Some("middle"),
+                    _ => None,
+                };
+                if let Some(btn) = name {
+                    match state {
+                        ElementState::Pressed => {
+                            if self.mouse_down.insert(btn) {
+                                self.mouse_pressed.insert(btn);
+                            }
+                        }
+                        ElementState::Released => {
+                            self.mouse_down.remove(btn);
+                        }
+                    }
+                }
+            }
             WindowEvent::KeyboardInput { event: key_ev, .. } => {
                 if let PhysicalKey::Code(code) = key_ev.physical_key {
                     if let Some(name) = map_keycode(code) {
@@ -1084,9 +1151,14 @@ impl InteractiveWindow2D {
             should_close: false,
             clear_color: [0.0, 0.0, 0.0, 1.0],
             pending_rects: Vec::with_capacity(MAX_RECTS_PER_FRAME),
+            pending_sprites: Vec::with_capacity(256),
             pending_glyphs: Vec::with_capacity(1024),
             keys_down: HashSet::new(),
             keys_pressed: HashSet::new(),
+            mouse_x: 0.0,
+            mouse_y: 0.0,
+            mouse_down: HashSet::new(),
+            mouse_pressed: HashSet::new(),
             target_fps: 0,
             frame_start: now,
             last_frame: now,
@@ -1126,6 +1198,7 @@ impl InteractiveWindow2D {
         self.state.last_frame = now;
         self.state.frame_start = now;
         self.state.pending_rects.clear();
+        self.state.pending_sprites.clear();
         self.state.pending_glyphs.clear();
     }
 
@@ -1206,16 +1279,98 @@ impl InteractiveWindow2D {
         });
     }
 
+    /// Uploads an RGBA8 sprite texture and returns its handle ID.
+    pub fn load_texture_rgba8(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba8: &[u8],
+    ) -> PyronResult<u32> {
+        let renderer = self
+            .state
+            .renderer
+            .as_mut()
+            .ok_or_else(|| PyronError::Internal("window not initialized".into()))?;
+        renderer.load_sprite_rgba8(width, height, rgba8)
+    }
+
+    /// Queues a textured 2D sprite draw call.
+    pub fn draw_sprite(&mut self, tex_id: u32, x: f32, y: f32, w: f32, h: f32, tint: [f32; 4]) {
+        self.state.pending_sprites.push((
+            tex_id,
+            GlyphInstance {
+                rect: [x, y, w, h],
+                uv: [0.0, 0.0, 1.0, 1.0],
+                color: tint,
+            },
+        ));
+    }
+
+    /// Draws a rectangle outline using 4 instanced quads.
+    pub fn draw_rect_outline(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        thickness: f32,
+        color: [f32; 4],
+    ) {
+        let t = thickness.max(1.0);
+        self.fill_rect(x, y, w, t, color);
+        self.fill_rect(x, y + h - t, w, t, color);
+        self.fill_rect(x, y, t, h, color);
+        self.fill_rect(x + w - t, y, t, h, color);
+    }
+
+    /// Draws a filled circle approximated by horizontal scanline strips in the instanced quad batch.
+    pub fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, color: [f32; 4]) {
+        let r = radius.max(1.0);
+        let steps = (r.ceil() as i32).min(128);
+        for dy in -steps..=steps {
+            let yf = dy as f32;
+            let span = (r * r - yf * yf).max(0.0).sqrt();
+            if span > 0.0 {
+                self.fill_rect(cx - span, cy + yf, span * 2.0, 1.0, color);
+            }
+        }
+    }
+
+    /// Draws a line between `(x0, y0)` and `(x1, y1)` using stamped instanced quads.
+    pub fn draw_line(
+        &mut self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        thickness: f32,
+        color: [f32; 4],
+    ) {
+        let dx = x1 - x0;
+        let dy = y1 - y0;
+        let dist = (dx * dx + dy * dy).sqrt();
+        let t = thickness.max(1.0);
+        let step_size = (t * 0.5).max(1.0);
+        let steps = (dist / step_size).ceil().clamp(1.0, 1024.0) as i32;
+        let half = t * 0.5;
+        for i in 0..=steps {
+            let f = (i as f32) / (steps as f32);
+            self.fill_rect(x0 + dx * f - half, y0 + dy * f - half, t, t, color);
+        }
+    }
+
     pub fn end_frame(&mut self) -> PyronResult<()> {
         if let (Some(window), Some(renderer)) = (&self.state.window, &mut self.state.renderer) {
-            renderer.draw_rects_and_glyphs(
+            renderer.draw_all(
                 window,
                 self.state.clear_color,
                 &self.state.pending_rects,
+                &self.state.pending_sprites,
                 &self.state.pending_glyphs,
             )?;
         }
         self.state.keys_pressed.clear();
+        self.state.mouse_pressed.clear();
 
         if self.state.target_fps > 0 {
             let target_ms = 1000.0 / (self.state.target_fps as f64);
@@ -1273,6 +1428,18 @@ impl InteractiveWindow2D {
 
     pub fn key_pressed(&self, key: &str) -> bool {
         self.state.keys_pressed.contains(key)
+    }
+
+    pub fn mouse_pos(&self) -> (f32, f32) {
+        (self.state.mouse_x, self.state.mouse_y)
+    }
+
+    pub fn mouse_down(&self, button: &str) -> bool {
+        self.state.mouse_down.contains(button)
+    }
+
+    pub fn mouse_pressed(&self, button: &str) -> bool {
+        self.state.mouse_pressed.contains(button)
     }
 
     pub fn close(&mut self) {

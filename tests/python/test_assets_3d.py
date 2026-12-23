@@ -67,3 +67,28 @@ def test_load_obj_model_info(tmp_path: Path) -> None:
     assert info["mesh_count"] == 1
     assert info["triangle_count"] == 6
     assert info["index_count"] == 18
+    assert info["texture_count"] == 0
+
+
+def test_load_wav_info(tmp_path: Path) -> None:
+    sample_rate = 44100
+    channels = 1
+    bits = 16
+    num_samples = 4410  # 0.1s
+    pcm = b"\x00\x00" * num_samples
+    byte_rate = sample_rate * channels * (bits // 8)
+    block_align = channels * (bits // 8)
+    fmt_chunk = struct.pack(
+        "<4sIHHIIHH", b"fmt ", 16, 1, channels, sample_rate, byte_rate, block_align, bits
+    )
+    data_chunk = struct.pack("<4sI", b"data", len(pcm)) + pcm
+    riff = struct.pack("<4sI4s", b"RIFF", 4 + len(fmt_chunk) + len(data_chunk), b"WAVE")
+
+    wav_path = tmp_path / "beep.wav"
+    wav_path.write_bytes(riff + fmt_chunk + data_chunk)
+
+    info = pyron.load_wav_info(str(wav_path))
+    assert info["sample_rate"] == 44100
+    assert info["channels"] == 1
+    assert info["bits_per_sample"] == 16
+    assert abs(info["duration_secs"] - 0.1) < 1e-3
